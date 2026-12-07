@@ -143,7 +143,7 @@
   }
   function diagnostics(result){
     const unknown=new Set(result.unknown);
-    return {type:'顺势完成情况字段核对',version:'2026-12-07-test4',student:result.name,date:result.date,completed:result.completed,total:result.total,queriedAt:result.finishedAt,
+    return {type:'顺势完成情况字段核对',version:'2026-12-07-test5',student:result.name,date:result.date,completed:result.completed,total:result.total,queriedAt:result.finishedAt,
       problems:result.tasks.flatMap((t,n)=>unknown.has(t.id)?[{row:n+1,status:t.complete?'已完成':'未完成',missing:t.labelIssues?.length?t.labelIssues:['打卡分类待核对'],module:t.module||null,book:t.book||null,version:t.version||null,unit:t.unit||null,studyType:t.type||null,category:t.category||null,target:t.target,progress:t.progress,fields:t.rawLabels||null}]:[])};
   }
   async function readStudent({client,b,date,onProgress=()=>{},preparedRow=null,shouldStop=()=>false}){
@@ -178,12 +178,15 @@
     return out;
   }
   function fatalRead(e){return /HTTP_40[13]|LOGIN|REDIRECT|STUDENT_BINDING_MISMATCH/.test(e?.message||'');}
-  async function readBatch({client,anchor,date,signal,onUpdate=()=>{}}){
-    check(validDate(date),'DATE_INVALID');check(positive(anchor.classId)&&positive(anchor.deptId),'STUDENT_BINDING_UNKNOWN');
+  async function readBatch({client,anchor=null,scope=anchor,date,signal,onUpdate=()=>{}}){
+    check(validDate(date),'DATE_INVALID');check(scope&&positive(scope.classId)&&positive(scope.deptId),'STUDENT_BINDING_UNKNOWN');
+    const classScope={classId:String(scope.classId),deptId:String(scope.deptId)};
+    if(anchor)check(anchor.classId===classScope.classId&&anchor.deptId===classScope.deptId,'STUDENT_BINDING_MISMATCH');
     const startedAt=new Date().toISOString();let halted=false,next=0;
     const stopped=()=>halted||!!signal?.aborted;
-    const [roster,rows]=await Promise.all([client.roster(anchor),client.plans(anchor)]);
-    check(roster.some(b=>sameStudent(b,anchor)),'STUDENT_BINDING_MISMATCH');
+    const [roster,rows]=await Promise.all([client.roster(classScope),client.plans(classScope)]);
+    check(roster.every(b=>b.classId===classScope.classId&&b.deptId===classScope.deptId),'STUDENT_BINDING_MISMATCH');
+    if(anchor)check(roster.some(b=>sameStudent(b,anchor)),'STUDENT_BINDING_MISMATCH');
     const rosterMap=new Map(roster.map(b=>[b.userId,b]));
     for(const row of rows){const b=binding(row,{allowUnnamed:true});check(rosterMap.has(b.userId)&&sameStudent(b,rosterMap.get(b.userId)),'STUDENT_BINDING_MISMATCH');}
     const nameCounts=new Map();for(const b of roster)if(b.name)nameCounts.set(b.name,(nameCounts.get(b.name)||0)+1);
@@ -207,7 +210,7 @@
     batch.stopped=!!signal?.aborted;
     if(!stopped()){
       try{
-        const [afterRoster,afterRows]=await Promise.all([client.roster(anchor),client.plans(anchor)]);
+        const [afterRoster,afterRows]=await Promise.all([client.roster(classScope),client.plans(classScope)]);
         check(stable(roster)===stable(afterRoster),'ROSTER_CHANGED');
         const afterMap=new Map(afterRows.map(r=>[String(r.UserId),r]));
         for(const row of afterRows){const b=binding(row,{allowUnnamed:true});check(rosterMap.has(b.userId)&&sameStudent(b,rosterMap.get(b.userId)),'STUDENT_BINDING_MISMATCH');}
@@ -240,7 +243,7 @@
   shadow.innerHTML=`<style>
   :host{all:initial}*{box-sizing:border-box}section{font:16px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;color:#203c31;background:#f3f7f4;height:100vh;height:100dvh;overflow:auto;-webkit-overflow-scrolling:touch;padding:0 14px calc(24px + env(safe-area-inset-bottom));text-align:left;letter-spacing:normal}header{position:sticky;top:0;z-index:2;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 0;background:#f3f7f4}h1{font-size:21px;margin:0}h2{font-size:20px;margin:0 0 10px}h3{font-size:17px;margin:0 0 8px}.badge{font-size:12px;color:#177f55}button,input,select,textarea{font:inherit}button{border:1px solid #bfd9c9;background:#fff;color:#17774e;padding:11px 14px;border-radius:12px;cursor:pointer;min-height:44px}button.primary{color:white;background:#168250;border-color:#168250;width:100%;font-weight:650}button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus,select:focus,textarea:focus{outline:2px solid #389b70;outline-offset:2px}.card{background:#fff;border:1px solid #deebe3;border-radius:18px;padding:18px;margin:0 0 14px;min-width:0}p{margin:8px 0}.muted{font-size:14px;color:#61766c}.note{background:#edf6ef;border-radius:12px;padding:12px;color:#36644e;white-space:pre-wrap}.error{background:#fff1e7;color:#824612}label{display:block;margin:12px 0 5px;font-weight:600}input,select,textarea{color:#203c31;background:white;width:100%;min-width:0;border:1px solid #bfd7c7;border-radius:10px;padding:12px}textarea{min-height:240px;line-height:1.65;resize:vertical}#status{white-space:pre-wrap;margin-top:12px;overflow-wrap:anywhere}.student{width:100%;text-align:left;margin-top:8px;display:block}.student[aria-pressed=true]{border-color:#168250;background:#eaf6ee}.row{padding:12px 0;border-top:1px solid #e7eee9;overflow-wrap:anywhere}.row b{font-size:16px}.raw{font-size:13px;color:#63756b}.ok{color:#138451}.pending{color:#9b6525}.summary{font-size:25px;font-weight:750;color:#157b50}details summary{cursor:pointer;padding:8px 0;font-weight:650}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}.actions button{flex:1;min-width:125px}[hidden]{display:none!important}.done{background:#ecf7ef}.stamp{font-size:13px;color:#647a6e;overflow-wrap:anywhere}.wrap{max-width:700px;margin:auto}
   .chips{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.chips button{padding:8px 13px;border-radius:24px}.chips button[aria-pressed=true]{background:#168250;color:#fff}.smallhead{display:flex;justify-content:space-between;align-items:center;gap:10px}.grade{font-size:13px;color:#157d51;background:#eaf5ee;padding:4px 9px;border-radius:8px;white-space:nowrap}.name{font-size:20px;font-weight:750}.batchcard{margin:12px 0;padding:16px;background:#fff;border:1px solid #d9e8df;border-radius:16px;overflow-wrap:anywhere}.batchcard p{margin:6px 0}.batchcard textarea{min-height:200px}progress{width:100%;height:12px;accent-color:#168250;margin-top:12px}.stopping{color:#9b6525}.resulttop{scroll-margin-top:100px}.secondary{width:100%;margin-top:10px}#batchSummary,#batchProgress{white-space:pre-wrap}#singleFold{margin-top:18px;border-top:1px solid #e6eee8;padding-top:10px}
-  </style><section role="dialog" aria-modal="true" aria-label="手机完成情况查询"><div class="wrap"><header><div><h1>完成情况查询</h1><span class="badge">手机批量版 4 · 全部读取，按年级查看</span></div><button id="close">返回原页</button></header>
+  </style><section role="dialog" aria-modal="true" aria-label="手机完成情况查询"><div class="wrap"><header><div><h1>完成情况查询</h1><span class="badge">手机批量版 5 · 全部读取，按年级查看</span></div><button id="close">返回原页</button></header>
   <div class="card"><p>一次读取当前顺势班级的全部学生，再按年级查找。打卡文字只包含实际已完成的任务。</p><p class="muted">结果保留在当前页面。每位学生都标明核对时间；查看的是所选日期任务在查询时的完成状态。</p></div>
   <div class="card"><h2>① 选择班级和日期</h2><p id="source" class="muted"></p><label for="scope">顺势班级</label><select id="scope" aria-label="顺势班级"></select><label for="date">任务日期</label><input id="date" type="date"><p class="muted">读取全部名单，不受原表格分页或姓名搜索限制。读取期间请保持当前页面打开。</p><button id="readAll" class="primary" disabled>读取全部学生的完成情况</button><button id="stop" class="secondary" hidden>停止读取</button><progress id="progress" hidden max="1" value="0" aria-label="读取进度"></progress><p id="batchProgress" role="status" aria-live="polite"></p>
   <details id="singleFold"><summary>只查一名学生／重新识别原表格</summary><label for="search">查找学生</label><input id="search" placeholder="输入姓名" autocomplete="off"><div id="students"></div><button id="reload" style="margin-top:12px">重新识别当前表格</button><p id="selected" class="note"></p><button id="read" class="primary" disabled>读取这名学生的完成情况</button><div id="status" role="status" aria-live="polite"></div></details></div>
@@ -250,26 +253,39 @@
   const $=id=>shadow.getElementById(id);let candidates=[],scopes=[],selected=null,busy=false,closed=false,run=0,controller=null,batch=null,batchScope=null,grade='all';
   const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()),part=k=>parts.find(p=>p.type===k).value;$('date').value=part('year')+'-'+part('month')+'-'+part('day');
   function close(){closed=true;run++;controller?.abort();host.remove();if(oldViewport){if(oldContent===null)viewport.removeAttribute('content');else viewport.setAttribute('content',oldContent);}else viewport.remove();document.documentElement.style.overflow=oldOverflow;delete globalThis[KEY];}
-  globalThis[KEY]={host,version:'2026-12-07-test4',focus:()=>shadow.querySelector('section').scrollTo(0,0)};$('close').onclick=close;
+  globalThis[KEY]={host,version:'2026-12-07-test5',focus:()=>shadow.querySelector('section').scrollTo(0,0)};$('close').onclick=close;
   function windows(){const out=[],seen=new Set();function visit(w,depth){try{if(depth>4||seen.has(w)||w.location.origin!==C.ORIGIN)return;seen.add(w);out.push(w);for(let n=0;n<w.frames.length;n++)visit(w.frames[n],depth+1);}catch{}}visit(window,0);return out;}
   function locate(){
-    const found=new Map(),conflicts=new Set();
-    for(const w of windows()){
-      if(!w.location.pathname.startsWith('/Plan/DayPlan'))continue;
+    const found=new Map(),conflicts=new Set(),frames=windows().filter(w=>w.location.pathname.startsWith('/Plan/DayPlan'));
+    for(const w of frames){
       const cache=w.layui?.table?.cache;if(!cache||typeof cache!=='object')continue;
       for(const rows of Object.values(cache)){if(!Array.isArray(rows))continue;for(const row of rows){try{const b=C.binding(row),key=b.classId+':'+b.deptId+':'+b.userId,old=found.get(key);if(old&&!C.sameStudent(old.b,b))conflicts.add(key);else found.set(key,{b,w});}catch{}}}
     }
     candidates=[...found].filter(([k])=>!conflicts.has(k)).map(([,v])=>v).sort((a,b)=>a.b.name.localeCompare(b.b.name,'zh-CN'));selected=null;scopes=[];
-    for(const c of candidates){const key=c.b.classId+':'+c.b.deptId;if(scopes.some(s=>s.key===key))continue;let label='';for(const select of c.w.document.querySelectorAll('select[name=ClassId],select#ClassId')){const option=[...select.options].find(o=>o.value===c.b.classId);if(option?.textContent.trim())label=option.textContent.trim();}scopes.push({key,label:label||'当前班级（例：'+c.b.name+'）',anchor:c.b,w:c.w});}
+    const classSelects=w=>w.document.querySelectorAll('select[name=Class],select[lay-filter=Class],select[name=ClassId],select#ClassId'),nativeSelected=new Set();
+    for(const c of candidates){const key=c.b.classId+':'+c.b.deptId;if(scopes.some(s=>s.key===key))continue;let label='';for(const select of classSelects(c.w)){const option=[...select.options].find(o=>o.value===c.b.classId);if(option?.textContent.trim())label=option.textContent.trim();}scopes.push({key,classId:c.b.classId,deptId:c.b.deptId,label:label||'当前班级（例：'+c.b.name+'）',anchor:c.b,w:c.w});}
+    for(const w of frames){
+      const local=candidates.filter(c=>c.w===w),depts=[...new Set(local.map(c=>c.b.deptId))];
+      // Native DayPlan binds every Class option using the current deptId.
+      // A visible student is needed only as a fallback for older page variants.
+      const deptId=C.positive(w.deptId)?String(w.deptId):depts.length===1?depts[0]:'';
+      if(!deptId)continue;
+      for(const select of classSelects(w)){
+        const options=[...select.options].filter(o=>C.positive(o.value)&&o.textContent.trim()&&!o.disabled&&!o.parentElement?.disabled);
+        if(!C.positive(w.deptId)&&!options.some(o=>local.some(c=>c.b.classId===o.value&&c.b.deptId===deptId)))continue;
+        for(const option of options){const classId=option.value,key=classId+':'+deptId,anchor=local.find(c=>c.b.classId===classId&&c.b.deptId===deptId)?.b||null,old=scopes.find(s=>s.key===key),value={key,classId,deptId,label:option.textContent.trim(),anchor,w};if(old)Object.assign(old,value);else scopes.push(value);if(select.value===classId)nativeSelected.add(key);}
+      }
+    }
     $('scope').replaceChildren();if(scopes.length!==1){const option=document.createElement('option');option.value='';option.textContent=scopes.length?'请选择要读取的班级':'先在顺势每日任务中搜索一名学生';$('scope').append(option);}for(const s of scopes){const option=document.createElement('option');option.value=s.key;option.textContent=s.label;$('scope').append(option);}if(scopes.length===1)$('scope').value=scopes[0].key;
-    $('source').textContent=candidates.length?'已识别当前顺势表格中的 '+candidates.length+' 名学生。找不到时，先返回原页搜索姓名，再点助手书签。':'尚未识别到学生。请返回顺势“每日任务”，搜索一名学生，等表格出现结果后再打开助手。';
+    if(nativeSelected.size===1&&scopes.some(s=>s.key===[...nativeSelected][0]))$('scope').value=[...nativeSelected][0];
+    $('source').textContent=scopes.length?'已识别 '+scopes.length+' 个顺势班级。选择班级后可直接读取完整名单，无需先在原表格查出该班学生。':'尚未识别到班级。请返回顺势“每日任务”，选好班级并等表格加载后，再打开助手。';
     $('search').value='';clearBatch();$('status').textContent='';render();
   }
   function clearResult(){run++;$('result').hidden=true;$('result').replaceChildren();$('status').textContent='';}
   function clearBatch(){clearResult();batch=null;batchScope=null;grade='all';$('batchResult').hidden=true;$('batchCards').replaceChildren();$('batchSearch').value='';$('batchProgress').textContent='';$('progress').hidden=true;}
   const scope=()=>scopes.find(s=>s.key===$('scope').value);
   function render(){
-    const q=$('search').value.trim(),s=scope(),list=candidates.filter(c=>(!s||c.b.classId===s.anchor.classId&&c.b.deptId===s.anchor.deptId)&&c.b.name.includes(q));$('students').replaceChildren();
+    const q=$('search').value.trim(),s=scope(),list=candidates.filter(c=>(!s||c.b.classId===s.classId&&c.b.deptId===s.deptId)&&c.b.name.includes(q));$('students').replaceChildren();
     for(const c of list){const btn=document.createElement('button');btn.className='student';btn.textContent=c.b.name;btn.disabled=busy;btn.setAttribute('aria-pressed',String(selected===c));btn.onclick=()=>{clearResult();selected=c;render();};$('students').append(btn);}
     $('selected').textContent=selected?'已选择：'+selected.b.name+'\n任务日期：'+$('date').value:'请点选学生姓名';$('read').disabled=busy||!selected||!C.validDate($('date').value);$('readAll').disabled=busy||!s||!C.validDate($('date').value);$('scope').disabled=busy;$('date').disabled=busy;$('search').disabled=busy;$('reload').disabled=busy;$('stop').hidden=!busy;$('stop').disabled=!!controller?.signal.aborted;
   }
@@ -309,7 +325,7 @@
     const ok=batch.entries.filter(e=>e.status==='ok'&&!e.duplicateName).length,review=batch.entries.filter(e=>['review','identity'].includes(e.status)||e.status==='ok'&&e.duplicateName).length,missing=batch.entries.filter(e=>e.status==='no-record').length,failed=batch.entries.filter(e=>['error','changed'].includes(e.status)).length,pending=batch.entries.filter(e=>['pending','reading'].includes(e.status)).length;
     const end=batch.running?'正在读取':batch.stopped?'已停止':batch.error?'核验未完成':'本次读取结束';
     $('batchProgress').textContent=end+'：'+batch.read+' / '+batch.total+' 名学生'+(batch.running?'\n正在逐人读取并核对任务状态……':'');$('progress').hidden=false;$('progress').max=Math.max(1,batch.total);$('progress').value=batch.read;
-    $('batchSummary').textContent='任务日期：'+batch.date+' · 全班 '+batch.total+' 名\n已处理 '+batch.read+' 名 · 正常 '+ok+' 名 · 待核对 '+review+' 名 · 未查到记录 '+missing+' 名 · 失败或变化 '+failed+' 名 · 未读取 '+pending+' 名'+(batch.running?'\n核验结束后可逐人复制。':batch.error?'\n'+batch.error:batch.stopped?'\n本次没有完成名单核验，请重新读取后再复制。':'\n每位学生的结果以各自标注的核对时间为准。');
+    $('batchSummary').textContent=(batchScope?batchScope.label+'\n':'')+'任务日期：'+batch.date+' · 全班 '+batch.total+' 名\n已处理 '+batch.read+' 名 · 正常 '+ok+' 名 · 待核对 '+review+' 名 · 未查到记录 '+missing+' 名 · 失败或变化 '+failed+' 名 · 未读取 '+pending+' 名'+(batch.running?'\n核验结束后可逐人复制。':batch.error?'\n'+batch.error:batch.stopped?'\n本次没有完成名单核验，请重新读取后再复制。':'\n每位学生的结果以各自标注的核对时间为准。');
     const values=['all',...new Set(batch.entries.map(e=>e.grade).sort((a,b)=>(a||99)-(b||99)))];$('grades').replaceChildren();
     for(const value of values){const button=el('button',value==='all'?'全部年级':value?value+'年级':'未标年级');button.setAttribute('aria-pressed',String(grade===value));button.onclick=()=>{grade=value;renderBatch();};$('grades').append(button);}
     const query=$('batchSearch').value.trim(),shown=batch.entries.filter(e=>(grade==='all'||e.grade===grade)&&e.displayName.includes(query));$('batchCount').textContent='当前显示 '+shown.length+' 名学生';$('batchCards').replaceChildren();
@@ -338,7 +354,7 @@
   $('read').onclick=()=>loadOne(selected);
   $('readAll').onclick=async()=>{
     const s=scope();if(busy||!s)return;clearBatch();busy=true;controller=new AbortController();const id=++run,date=$('date').value;batchScope=s;selected=null;$('batchProgress').textContent='正在核对班级完整名单和所有分页……';render();
-    try{const client=C.makeClient(s.w.fetch.bind(s.w),C.ORIGIN,{signal:controller.signal});await C.readBatch({client,anchor:s.anchor,date,signal:controller.signal,onUpdate:value=>{if(closed||run!==id)return;const first=!batch;batch=value;if(first){candidates=batch.entries.filter(e=>e.b.name).map(e=>({b:e.b,w:s.w}));$('source').textContent='已核对完整名单：'+batch.total+' 名学生；可按年级查看全部结果。';render();}renderBatch();}});}
+    try{const client=C.makeClient(s.w.fetch.bind(s.w),C.ORIGIN,{signal:controller.signal});await C.readBatch({client,scope:s,anchor:s.anchor,date,signal:controller.signal,onUpdate:value=>{if(closed||run!==id)return;const first=!batch;batch=value;if(first){candidates=batch.entries.filter(e=>e.b.name).map(e=>({b:e.b,w:s.w}));$('source').textContent='已核对 '+s.label+' 完整名单：'+batch.total+' 名学生；可按年级查看全部结果。';render();}renderBatch();}});}
     catch(e){if(!closed&&run===id){$('batchProgress').textContent=controller.signal.aborted?'已停止读取。':C.message(e);if(batch){batch.running=false;batch.error=$('batchProgress').textContent;batch.finalVerified=false;}}}
     finally{busy=false;if(!closed){render();renderBatch();}}
   };
