@@ -220,7 +220,7 @@
     for(const complete of [true,false]){
       const rows=result.tasks.filter(t=>t.complete===complete),box=el('div',null,'card'),details=el('details'),summary=el('summary',(complete?'已完成':'未完成')+'明细 · '+rows.length+' 项');details.open=true;details.append(summary);
       if(!rows.length)details.append(el('p','无','muted'));
-      for(const t of rows){const row=el('div',null,'row');row.append(el('b',(t.module||'项目名称未返回')+' · '+(t.unit||(t.postTest?t.type:'单元名称未返回'))),el('div',[t.type||'学习类型未返回',t.category].filter(Boolean).join(' · ')),el('div',t.book+(t.version?' · '+t.version:''),'raw'),el('div',t.postTest?'当前得分 / 目标分数：'+t.progress+' / '+t.target+' 分':'原始进度 / 目标：'+t.progress+' / '+t.target+'（阅读、课文、闯关等目标可能是分数）','raw'),el('div',complete?'已完成':'未完成',complete?'ok':'pending'));if(t.postTest)row.append(el('div','学后测试不按单元划分','raw'));if(t.labelIssues?.length)row.append(el('div','缺少：'+t.labelIssues.join('、'),'pending'));if(t.append)row.append(el('div','系统标记：追加任务','raw'));details.append(row);}
+      for(const t of rows){const row=el('div',null,'row');row.append(el('b',(t.module||'项目名称未返回')+' · '+(t.unit||(t.postTest?t.type:'单元名称未返回'))),el('div',[t.type||'学习类型未返回',t.category].filter(Boolean).join(' · ')),el('div',t.book+(t.version?' · '+t.version:''),'raw'),el('div',t.postTest?'原始进度：'+t.progress+' · 目标分数：'+t.target+' 分':'原始进度 / 目标：'+t.progress+' / '+t.target+'（阅读、课文、闯关等目标可能是分数）','raw'),el('div',complete?'已完成':'未完成',complete?'ok':'pending'));if(t.postTest)row.append(el('div','学后测试不按单元划分','raw'));if(t.labelIssues?.length)row.append(el('div','缺少：'+t.labelIssues.join('、'),'pending'));if(t.append)row.append(el('div','系统标记：追加任务','raw'));details.append(row);}
       box.append(details);root.append(box);
     }
     card.scrollIntoView({block:'start'});
