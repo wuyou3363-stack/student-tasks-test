@@ -143,7 +143,7 @@
   }
   function diagnostics(result){
     const unknown=new Set(result.unknown);
-    return {type:'顺势完成情况字段核对',version:'2026-12-07-test6',student:result.name,date:result.date,completed:result.completed,total:result.total,queriedAt:result.finishedAt,
+    return {type:'顺势完成情况字段核对',version:'2026-12-07-test7',student:result.name,date:result.date,completed:result.completed,total:result.total,queriedAt:result.finishedAt,
       problems:result.tasks.flatMap((t,n)=>unknown.has(t.id)?[{row:n+1,status:t.complete?'已完成':'未完成',missing:t.labelIssues?.length?t.labelIssues:['打卡分类待核对'],module:t.module||null,book:t.book||null,version:t.version||null,unit:t.unit||null,studyType:t.type||null,category:t.category||null,target:t.target,progress:t.progress,fields:t.rawLabels||null}]:[])};
   }
   async function readStudent({client,b,date,onProgress=()=>{},preparedRow=null,shouldStop=()=>false}){
@@ -255,9 +255,101 @@
   return {ORIGIN,positive,validDate,binding,sameStudent,makeClient,selectPlans,extract,format,diagnostics,readStudent,readBatch,gradeOf,message,stable};
 });
 
+/* Optional GitHub publication. Official classroom requests remain read-only. */
+(function(root,factory){
+  const api=factory(typeof module==='object'&&module.exports?require('./core.js'):root.ShunshiPhoneCompletionCore);
+  if(typeof module==='object'&&module.exports)module.exports=api;else root.ShunshiCompletionPublisher=api;
+})(globalThis,function(C){
+  'use strict';
+  const TEACHER_URL='https://wuyou3363-stack.github.io/student-checkin-test/',API='https://api.github.com/repos/wuyou3363-stack/student-checkin-test/contents/index.html',DATA_ID='ss-completion-public-data';
+  const check=(ok,code)=>{if(!ok)throw Error(code);},iso=v=>typeof v==='string'&&Number.isFinite(Date.parse(v)),integer=v=>Number.isSafeInteger(v)&&v>=0;
+  const labels={ok:'已完成任务可复制',empty:'暂无已完成任务',review:'任务或身份待核对，暂不能复制','no-record':'未查到该日期记录，请联系老师核对',error:'本次读取失败，请联系老师重新读取',changed:'任务有变化，请联系老师重新读取',identity:'学生身份待核对，暂不能复制'};
+  function snapshot(batch,scopes,now=new Date().toISOString()){
+    check(batch&&batch.finalVerified&&!batch.running&&!batch.stopped&&!batch.error&&batch.read===batch.total,'PUBLISH_NOT_VERIFIED');
+    check(Array.isArray(scopes)&&scopes.length>0&&Array.isArray(batch.classes)&&scopes.length===batch.classes.length&&scopes.every(s=>batch.classes.some(c=>c.key===s.key&&c.finalVerified&&c.total!==null)),'PUBLISH_ALL_CLASSES_REQUIRED');
+    check(C.validDate(batch.date)&&iso(now)&&iso(batch.finishedAt)&&batch.total===batch.entries.length,'PUBLISH_SNAPSHOT_INVALID');
+    const classes=scopes.map(s=>{const group=batch.classes.find(c=>c.key===s.key);return {name:String(s.label||'').trim(),total:group.total};});
+    const students=batch.entries.map(e=>{
+      const classIndex=scopes.findIndex(s=>s.key===e.classKey);check(classIndex>=0&&Object.hasOwn(labels,e.status),'PUBLISH_SNAPSHOT_INVALID');
+      let status=e.duplicateName||e.duplicateAccount?'review':e.status,completed=null,total=null,checkedAt=null,text='';
+      if(e.result){
+        const r=e.result;check(r.name===e.b.name&&r.date===batch.date&&iso(r.finishedAt)&&Array.isArray(r.tasks)&&r.total===r.tasks.length&&r.completed===r.tasks.filter(t=>t.complete).length,'PUBLISH_SNAPSHOT_INVALID');
+        const formatted=C.format(e.b.name,r.tasks);check(formatted.text===r.text&&C.stable(formatted.unknown)===C.stable(r.unknown),'PUBLISH_SNAPSHOT_INVALID');
+        completed=r.completed;total=r.total;checkedAt=r.finishedAt;
+        if(!e.duplicateName&&!e.duplicateAccount){status=r.unknown.length?'review':r.completed?'ok':'empty';if(status==='ok')text=formatted.text;}
+      }else check(!['ok','review'].includes(e.status),'PUBLISH_SNAPSHOT_INVALID');
+      return {name:e.b.name||e.displayName,grade:C.gradeOf(e.b.name),classIndex,status,completed,total,checkedAt,text};
+    });
+    return validate({type:'shunshi-completed-checkin',version:1,date:batch.date,publishedAt:now,readFinishedAt:batch.finishedAt,classes,students});
+  }
+  function validate(value){
+    check(value?.type==='shunshi-completed-checkin'&&value.version===1&&C.validDate(value.date)&&iso(value.publishedAt)&&iso(value.readFinishedAt)&&Array.isArray(value.classes)&&value.classes.length>0&&Array.isArray(value.students),'PUBLISH_SNAPSHOT_INVALID');
+    const classes=value.classes.map(c=>{check(typeof c.name==='string'&&c.name.trim()&&c.name.length<=240&&integer(c.total),'PUBLISH_SNAPSHOT_INVALID');return {name:c.name,total:c.total};});
+    const students=value.students.map(s=>{
+      check(typeof s.name==='string'&&s.name.trim()&&s.name.length<=160&&Number.isInteger(s.grade)&&s.grade>=0&&s.grade<=9&&integer(s.classIndex)&&s.classIndex<classes.length&&Object.hasOwn(labels,s.status)&&typeof s.text==='string'&&s.text.length<30000,'PUBLISH_SNAPSHOT_INVALID');
+      check(s.completed===null&&s.total===null||integer(s.completed)&&integer(s.total)&&s.completed<=s.total,'PUBLISH_SNAPSHOT_INVALID');
+      check(s.checkedAt===null||iso(s.checkedAt),'PUBLISH_SNAPSHOT_INVALID');
+      if(s.status==='ok')check(s.completed>0&&s.checkedAt&&s.text.startsWith(s.name+'\n')&&s.text.endsWith('继续加油[加油][加油][加油]'),'PUBLISH_SNAPSHOT_INVALID');else check(s.text==='','PUBLISH_SNAPSHOT_INVALID');
+      return {name:s.name,grade:s.grade,classIndex:s.classIndex,status:s.status,completed:s.completed,total:s.total,checkedAt:s.checkedAt,text:s.text};
+    });
+    check(classes.every((c,i)=>c.total===students.filter(s=>s.classIndex===i).length),'PUBLISH_SNAPSHOT_INVALID');
+    return {type:value.type,version:1,date:value.date,publishedAt:value.publishedAt,readFinishedAt:value.readFinishedAt,classes,students};
+  }
+  // Runs inside the generated teacher page; no classroom account or token exists here.
+  function teacherApp(){
+    'use strict';
+    const data=JSON.parse(document.getElementById('ss-completion-public-data').textContent),$=id=>document.getElementById(id),el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;};
+    let grade='all',classIndex='all';const stamp=v=>new Date(v).toLocaleString('zh-CN',{hour12:false}),statusLabels={empty:'暂无已完成任务',review:'任务或身份待核对，暂不能复制','no-record':'未查到该日期记录，请联系老师核对',error:'本次读取失败，请联系老师重新读取',changed:'任务有变化，请联系老师重新读取',identity:'学生身份待核对，暂不能复制'};
+    $('snapshot').textContent='数据日期：'+data.date+' · '+data.students.length+' 名学生 · '+data.classes.length+' 个班级';
+    $('published').textContent='更新提交时间：'+stamp(data.publishedAt)+'。每名学生以卡片中的核对时间为准。';
+    data.classes.forEach((c,i)=>{const option=el('option',c.name);option.value=String(i);$('class').append(option);});
+    function render(){
+      const query=$('search').value.trim().normalize('NFKC').toLocaleLowerCase(),available=data.students.filter(s=>classIndex==='all'||s.classIndex===classIndex),grades=['all',...new Set(available.map(s=>s.grade).sort((a,b)=>(a||99)-(b||99)))];
+      if(!grades.includes(grade))grade='all';$('grades').replaceChildren();
+      grades.forEach(g=>{const button=el('button',g==='all'?'全部年级':g?g+'年级':'未标年级','pill');button.setAttribute('aria-pressed',String(g===grade));button.onclick=()=>{grade=g;render();};$('grades').append(button);});
+      const shown=available.filter(s=>(grade==='all'||s.grade===grade)&&s.name.normalize('NFKC').toLocaleLowerCase().includes(query));$('count').textContent='显示 '+shown.length+' 名学生';$('cards').replaceChildren();
+      for(const s of shown){
+        const card=el('article',null,'card'),head=el('div',null,'head');head.append(el('h2',s.name),el('span',s.grade?s.grade+'年级':'未标年级','tag'));card.append(head,el('p',data.classes[s.classIndex].name,'class-name'));
+        if(s.total!==null)card.append(el('p','已完成 '+s.completed+' / '+s.total+' 项','completion'));card.append(el('p',s.checkedAt?'核对时间：'+stamp(s.checkedAt):'任务日期：'+data.date,'stamp'));
+        if(s.status==='ok'){
+          const lines=s.text.split('\n'),book=el('div',lines[1]||'','book'),body=el('div',null,'tasks');card.append(book,body);
+          for(const line of lines.slice(2,-1)){body.append(el('div',line,/^U\d/i.test(line)?'unit':'task'));}
+          const button=el('button','📋 复制打卡记录','copy'),details=el('details'),summary=el('summary','查看完整打卡文字'),area=el('textarea');area.value=s.text;area.readOnly=true;area.setAttribute('aria-label','打卡文字：'+s.name);details.append(summary,area);
+          button.onclick=async()=>{try{await navigator.clipboard.writeText(s.text);button.textContent='✓ 已复制';}catch{details.open=true;area.focus();area.select();area.setSelectionRange(0,area.value.length);let copied=false;try{copied=document.execCommand('copy');}catch{}button.textContent=copied?'✓ 已复制':'已选中文字，请长按复制';}};card.append(button,details);
+        }else card.append(el('p',statusLabels[s.status]||'暂不能复制','note'));
+        $('cards').append(card);
+      }
+      if(!shown.length)$('cards').append(el('p','没有找到符合条件的学生，请核对姓名、年级或班级。','empty'));
+    }
+    $('search').oninput=render;$('class').onchange=()=>{classIndex=$('class').value==='all'?'all':Number($('class').value);render();};$('refresh').onclick=()=>location.replace(location.pathname+'?refresh='+Date.now());render();
+  }
+  function page(input){
+    const data=validate(input),json=JSON.stringify(data).replace(/</g,'\\u003c').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
+    return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>学生每日打卡记录</title><style>'+teacherCSS+'</style></head><body><header><div class="wrap"><h1>✅ 学生每日打卡记录</h1><p>搜索姓名 · 按年级查看 · 复制已完成任务</p><p id="snapshot"></p></div></header><main class="wrap"><div class="panel"><label for="search">搜索学生姓名</label><input id="search" type="search" placeholder="输入学生姓名" autocomplete="off"><div class="filters"><label for="class">班级</label><select id="class"><option value="all">全部班级</option></select><button id="refresh" class="pill">刷新最新数据</button></div><div id="grades" class="grades" aria-label="按年级分类"></div><p id="count"></p><p id="published" class="stamp"></p></div><div id="cards" class="cards"></div><noscript>请用 Safari 或系统浏览器打开本网址。</noscript><footer>仅显示最近一次发布时核对的完成情况，后续变化需由老师重新读取并发布。</footer></main><script type="application/json" id="'+DATA_ID+'">'+json+'</script><script>('+teacherApp.toString()+')();</script></body></html>';
+  }
+  const teacherCSS=`:root{font:16px/1.65 -apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;color:#203c31;background:#f3f8f4}*{box-sizing:border-box}body{margin:0;padding-bottom:env(safe-area-inset-bottom)}header{background:linear-gradient(120deg,#137d4c,#249568);color:#fff;padding:30px 16px 54px}h1{font-size:27px;line-height:1.4;margin:0 0 12px}header p{margin:7px 0}.wrap{max-width:1150px;margin:auto}main.wrap{padding:0 14px;margin-top:-25px}.panel{background:#fff;border:1px solid #dcebe1;border-radius:20px;padding:20px;margin-bottom:20px}input,select,button,textarea{font:inherit;max-width:100%}input,select,textarea{color:#203c31;background:#fff;border:1px solid #bed8c7;border-radius:10px;padding:11px;min-width:0}input{width:100%;margin-top:6px;font-size:18px}label{font-weight:600}button{cursor:pointer;min-height:44px;border:1px solid #c5ddce;border-radius:24px;background:#fff;color:#177b50;padding:9px 15px}.filters,.grades{display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin-top:14px}.filters select{flex:1}.grades button[aria-pressed=true]{background:#168250;color:#fff}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:20px}.card{background:#fff;border:1px solid #dcebe1;border-radius:24px;padding:26px;min-width:0;overflow-wrap:anywhere}.head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}.head h2{font-size:26px;line-height:1.4;margin:0}.tag{background:#e9f6ed;border-radius:9px;color:#168250;font-size:14px;padding:5px 10px;white-space:nowrap}.class-name{font-size:14px;color:#56796a;margin:8px 0}.completion{color:#197a51;margin:8px 0}.stamp,footer{color:#65796d;font-size:14px}.book{font-size:21px;font-weight:700;color:#25834f;margin:16px 0 10px}.unit{font-size:18px;font-weight:700;color:#168050;margin-top:18px;padding-bottom:6px;border-bottom:1px solid #e4ede6}.task{padding:7px 11px;margin:8px 5px 0 0;display:inline-block;background:#f0f7f2;border-radius:10px;color:#345c49}.copy{border-color:#168250;color:#168250;background:#fff;border-radius:13px;width:100%;margin:22px 0 8px}.copy:active{background:#eaf5ee}details summary{color:#57796a;cursor:pointer;padding:8px 0}textarea{display:block;width:100%;min-height:300px;line-height:1.7}.note{padding:14px;background:#eef5ef;border-radius:12px}.empty{padding:26px;text-align:center;background:#fff;border-radius:15px}footer{padding:24px 4px}button:focus-visible,input:focus,select:focus,textarea:focus{outline:2px solid #389b70;outline-offset:2px}@media(max-width:500px){h1{font-size:25px}.card{padding:22px}.head h2{font-size:25px}.filters label{width:100%}.filters select{min-width:100%}}`;
+  function base64(text){let binary='';const bytes=new TextEncoder().encode(text);for(let n=0;n<bytes.length;n+=8192)binary+=String.fromCharCode(...bytes.subarray(n,n+8192));return btoa(binary);}
+  async function publish({fetcher,token,data,signal,onProgress=()=>{}}){
+    check(typeof token==='string'&&token.trim()&&!/\s/.test(token.trim()),'PUBLISH_TOKEN_REQUIRED');const html=page(data);check(new TextEncoder().encode(html).length<900000,'PUBLISH_PAGE_TOO_LARGE');
+    const headers={'Authorization':'Bearer '+token.trim(),'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10'};
+    async function request(method,body){
+      check(!signal?.aborted,'PUBLISH_CANCELLED');const controller=new AbortController(),abort=()=>controller.abort(),timer=setTimeout(abort,method==='PUT'?45000:25000);signal?.addEventListener('abort',abort,{once:true});let response;
+      try{
+        try{response=await fetcher(API+(method==='GET'?'?ref=main':''),{method,mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',headers:{...headers,...(body?{'Content-Type':'application/json'}:{})},signal:controller.signal,...(body?{body:JSON.stringify(body)}:{})});}catch{throw Error(method==='PUT'?'PUBLISH_UNCERTAIN':signal?.aborted?'PUBLISH_CANCELLED':'PUBLISH_NETWORK');}
+        if(method==='PUT'&&response.status>=500)throw Error('PUBLISH_UNCERTAIN');check(response.ok,'PUBLISH_HTTP_'+response.status);let value;try{value=await response.json();}catch{throw Error(method==='PUT'?'PUBLISH_UNCERTAIN':'PUBLISH_RESPONSE_UNKNOWN');}return value;
+      }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
+    }
+    onProgress('正在读取原打卡网站版本……');const old=await request('GET');check(old?.type==='file'&&old.path==='index.html'&&/^[a-f0-9]{40}$/.test(old.sha),'PUBLISH_RESPONSE_UNKNOWN');
+    onProgress('正在提交本次完成情况……');const result=await request('PUT',{message:'手机更新学生完成情况 '+data.date,content:base64(html),sha:old.sha,branch:'main'});
+    check(/^[a-f0-9]{40}$/.test(result?.commit?.sha)&&/^[a-f0-9]{40}$/.test(result?.content?.sha),'PUBLISH_UNCERTAIN');return {url:TEACHER_URL,commit:result.commit.sha,date:data.date,students:data.students.length};
+  }
+  function message(error){const code=error?.message||String(error);if(code==='PUBLISH_HTTP_401')return '令牌无效或已过期，请填写可用的 GitHub 令牌。';if(code==='PUBLISH_HTTP_403'||code==='PUBLISH_HTTP_404')return '无法更新原打卡网站。请确认令牌已授权 student-checkin-test 仓库，且 Contents 为读写权限。';if(code==='PUBLISH_HTTP_409')return '网站刚被另一次更新修改，本次未覆盖。请重新点击发布。';return {PUBLISH_NOT_VERIFIED:'请先读完全部学生并完成名单核验，再发布。',PUBLISH_ALL_CLASSES_REQUIRED:'发布给老师前，请选择“全部班级”重新读取，以保留所有班级的学生。',PUBLISH_SNAPSHOT_INVALID:'本次结果未通过发布核对，请重新读取后再试。',PUBLISH_TOKEN_REQUIRED:'请在下面填写 GitHub 令牌，不要发到聊天中。',PUBLISH_CANCELLED:'已取消发布。',PUBLISH_NETWORK:'未能连接 GitHub，请检查手机网络后再试。',PUBLISH_UNCERTAIN:'提交结果尚未确认。请先打开老师网站核对更新时间，再决定是否重试。',PUBLISH_PAGE_TOO_LARGE:'本次网页内容过大，已停止发布。',PUBLISH_RESPONSE_UNKNOWN:'网站版本信息无法核对，已停止发布。'}[code]||'发布未完成，请稍后重试。';}
+  return {TEACHER_URL,API,labels,snapshot,validate,page,base64,publish,message};
+});
+
 (function(){
   'use strict';
-  const C=globalThis.ShunshiPhoneCompletionCore,KEY='__shunshiPhoneCompletionTest';
+  const C=globalThis.ShunshiPhoneCompletionCore,P=globalThis.ShunshiCompletionPublisher,KEY='__shunshiPhoneCompletionTest';
   if(location.origin!==C.ORIGIN){alert('请先打开顺势后台的每日任务页面，再点查询助手书签。');return;}
   if(globalThis[KEY]?.host?.isConnected){globalThis[KEY].focus();return;}
   const host=document.createElement('div');host.id='shunshi-phone-completion-test';
@@ -268,17 +360,18 @@
   shadow.innerHTML=`<style>
   :host{all:initial}*{box-sizing:border-box}section{font:16px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;color:#203c31;background:#f3f7f4;height:100vh;height:100dvh;overflow:auto;-webkit-overflow-scrolling:touch;padding:0 14px calc(24px + env(safe-area-inset-bottom));text-align:left;letter-spacing:normal}header{position:sticky;top:0;z-index:2;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 0;background:#f3f7f4}h1{font-size:21px;margin:0}h2{font-size:20px;margin:0 0 10px}h3{font-size:17px;margin:0 0 8px}.badge{font-size:12px;color:#177f55}button,input,select,textarea{font:inherit}button{border:1px solid #bfd9c9;background:#fff;color:#17774e;padding:11px 14px;border-radius:12px;cursor:pointer;min-height:44px}button.primary{color:white;background:#168250;border-color:#168250;width:100%;font-weight:650}button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus,select:focus,textarea:focus{outline:2px solid #389b70;outline-offset:2px}.card{background:#fff;border:1px solid #deebe3;border-radius:18px;padding:18px;margin:0 0 14px;min-width:0}p{margin:8px 0}.muted{font-size:14px;color:#61766c}.note{background:#edf6ef;border-radius:12px;padding:12px;color:#36644e;white-space:pre-wrap}.error{background:#fff1e7;color:#824612}label{display:block;margin:12px 0 5px;font-weight:600}input,select,textarea{color:#203c31;background:white;width:100%;min-width:0;border:1px solid #bfd7c7;border-radius:10px;padding:12px}textarea{min-height:240px;line-height:1.65;resize:vertical}#status{white-space:pre-wrap;margin-top:12px;overflow-wrap:anywhere}.student{width:100%;text-align:left;margin-top:8px;display:block}.student[aria-pressed=true]{border-color:#168250;background:#eaf6ee}.row{padding:12px 0;border-top:1px solid #e7eee9;overflow-wrap:anywhere}.row b{font-size:16px}.raw{font-size:13px;color:#63756b}.ok{color:#138451}.pending{color:#9b6525}.summary{font-size:25px;font-weight:750;color:#157b50}details summary{cursor:pointer;padding:8px 0;font-weight:650}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}.actions button{flex:1;min-width:125px}[hidden]{display:none!important}.done{background:#ecf7ef}.stamp{font-size:13px;color:#647a6e;overflow-wrap:anywhere}.wrap{max-width:700px;margin:auto}
   .chips{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.chips button{padding:8px 13px;border-radius:24px}.chips button[aria-pressed=true]{background:#168250;color:#fff}.smallhead{display:flex;justify-content:space-between;align-items:center;gap:10px}.grade{font-size:13px;color:#157d51;background:#eaf5ee;padding:4px 9px;border-radius:8px;white-space:nowrap}.name{font-size:20px;font-weight:750}.batchcard{margin:12px 0;padding:16px;background:#fff;border:1px solid #d9e8df;border-radius:16px;overflow-wrap:anywhere}.batchcard p{margin:6px 0}.batchcard textarea{min-height:200px}progress{width:100%;height:12px;accent-color:#168250;margin-top:12px}.stopping{color:#9b6525}.resulttop{scroll-margin-top:100px}.secondary{width:100%;margin-top:10px}#batchSummary,#batchProgress{white-space:pre-wrap}#singleFold{margin-top:18px;border-top:1px solid #e6eee8;padding-top:10px}
-  </style><section role="dialog" aria-modal="true" aria-label="手机完成情况查询"><div class="wrap"><header><div><h1>完成情况查询</h1><span class="badge">手机批量版 6 · 全部读取，按年级查看</span></div><button id="close">返回原页</button></header>
+  </style><section role="dialog" aria-modal="true" aria-label="手机完成情况查询"><div class="wrap"><header><div><h1>完成情况查询</h1><span class="badge">手机发布版 7 · 全部读取，按年级查看</span></div><button id="close">返回原页</button></header>
   <div class="card"><p>选择“全部班级”一次读取所有班级的学生，再按年级查找；也可以只读一个班。打卡文字只包含实际已完成的任务。</p><p class="muted">结果保留在当前页面。每位学生都标明所属班级和核对时间；查看的是所选日期任务在查询时的完成状态。</p></div>
   <div class="card"><h2>① 选择班级和日期</h2><p id="source" class="muted"></p><label for="scope">顺势班级</label><select id="scope" aria-label="顺势班级"></select><label for="date">任务日期</label><input id="date" type="date"><p class="muted">读取全部名单，不受原表格分页或姓名搜索限制。读取期间请保持当前页面打开。</p><button id="readAll" class="primary" disabled>读取全部学生的完成情况</button><button id="stop" class="secondary" hidden>停止读取</button><progress id="progress" hidden max="1" value="0" aria-label="读取进度"></progress><p id="batchProgress" role="status" aria-live="polite"></p>
   <details id="singleFold"><summary>只查一名学生／重新识别原表格</summary><label for="search">查找学生</label><input id="search" placeholder="输入姓名" autocomplete="off"><div id="students"></div><button id="reload" style="margin-top:12px">重新识别当前表格</button><p id="selected" class="note"></p><button id="read" class="primary" disabled>读取这名学生的完成情况</button><div id="status" role="status" aria-live="polite"></div></details></div>
-  <div id="batchResult" class="card resulttop" hidden><h2>② 按年级查看结果</h2><p id="batchSummary" class="note"></p><div id="grades" class="chips" aria-label="按年级分类"></div><label for="batchSearch">搜索学生姓名</label><input id="batchSearch" placeholder="输入姓名，找到后逐人复制" autocomplete="off"><p id="batchCount" class="muted"></p><div id="batchCards"></div></div>
-  <div id="result" hidden></div><p class="muted">本助手只查询，不布课、不删除或重置学习，也不上传查询结果。</p></div></section>`;
+  <div id="publishCard" class="card" hidden><h2>② 发布到老师打卡网站</h2><p id="publishSummary" class="note"></p><p class="muted">点击发布后，将本次全部班级的打卡摘要更新到原老师网站。兼职只需打开网址搜索姓名，不需要登录顺势或填写令牌。</p><div class="actions"><button id="teacherPreview">预览老师页面</button><button id="copyTeacherLink">复制老师网址</button></div><label for="publishToken">你的 GitHub 令牌（仅发布时填写）</label><input id="publishToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="只在这里填写，不要发到聊天里"><p class="muted">使用原来授权 student-checkin-test 仓库的令牌，Contents 需为读写权限。令牌不保存，提交后清空。</p><button id="publishTeacher" class="primary" disabled>发布到老师打卡网站</button><p id="publishStatus" role="status" aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere"></p><a id="teacherLink" target="_blank" rel="noopener noreferrer">打开老师打卡网站</a></div>
+  <div id="batchResult" class="card resulttop" hidden><h2>③ 按年级查看结果</h2><p id="batchSummary" class="note"></p><div id="grades" class="chips" aria-label="按年级分类"></div><label for="batchSearch">搜索学生姓名</label><input id="batchSearch" placeholder="输入姓名，找到后逐人复制" autocomplete="off"><p id="batchCount" class="muted"></p><div id="batchCards"></div></div>
+  <div id="result" hidden></div><p class="muted">本助手在顺势后台只查询，不布课、不删除或重置学习。只有主动点击发布，才会将打卡摘要更新到老师网站。</p></div></section>`;
   document.documentElement.append(host);
-  const $=id=>shadow.getElementById(id);let candidates=[],scopes=[],selected=null,busy=false,closed=false,run=0,controller=null,batch=null,batchScope=null,grade='all';
+  const $=id=>shadow.getElementById(id);let candidates=[],scopes=[],selected=null,busy=false,publishing=false,closed=false,run=0,controller=null,batch=null,batchScope=null,grade='all',previewURL=null;
   const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()),part=k=>parts.find(p=>p.type===k).value;$('date').value=part('year')+'-'+part('month')+'-'+part('day');
-  function close(){closed=true;run++;controller?.abort();host.remove();if(oldViewport){if(oldContent===null)viewport.removeAttribute('content');else viewport.setAttribute('content',oldContent);}else viewport.remove();document.documentElement.style.overflow=oldOverflow;delete globalThis[KEY];}
-  globalThis[KEY]={host,version:'2026-12-07-test6',focus:()=>shadow.querySelector('section').scrollTo(0,0)};$('close').onclick=close;
+  function close(){closed=true;run++;controller?.abort();$('publishToken').value='';if(previewURL)URL.revokeObjectURL(previewURL);host.remove();if(oldViewport){if(oldContent===null)viewport.removeAttribute('content');else viewport.setAttribute('content',oldContent);}else viewport.remove();document.documentElement.style.overflow=oldOverflow;delete globalThis[KEY];}
+  globalThis[KEY]={host,version:'2026-12-07-test7',focus:()=>shadow.querySelector('section').scrollTo(0,0)};$('close').onclick=close;
   function windows(){const out=[],seen=new Set();function visit(w,depth){try{if(depth>4||seen.has(w)||w.location.origin!==C.ORIGIN)return;seen.add(w);out.push(w);for(let n=0;n<w.frames.length;n++)visit(w.frames[n],depth+1);}catch{}}visit(window,0);return out;}
   function locate(){
     const found=new Map(),conflicts=new Set(),frames=windows().filter(w=>w.location.pathname.startsWith('/Plan/DayPlan'));
@@ -306,13 +399,13 @@
     $('search').value='';clearBatch();$('status').textContent='';render();
   }
   function clearResult(){run++;$('result').hidden=true;$('result').replaceChildren();$('status').textContent='';}
-  function clearBatch(){clearResult();batch=null;batchScope=null;grade='all';$('batchResult').hidden=true;$('batchCards').replaceChildren();$('batchSearch').value='';$('batchProgress').textContent='';$('progress').hidden=true;}
+  function clearBatch(){clearResult();batch=null;batchScope=null;grade='all';$('batchResult').hidden=true;$('batchCards').replaceChildren();$('batchSearch').value='';$('batchProgress').textContent='';$('progress').hidden=true;$('publishCard').hidden=true;$('publishStatus').textContent='';$('publishToken').value='';if(previewURL){URL.revokeObjectURL(previewURL);previewURL=null;}}
   const scope=()=>$('scope').value==='all'&&scopes.length>1?{key:'all',label:'全部班级（'+scopes.length+' 个）',classes:scopes.slice()}:scopes.find(s=>s.key===$('scope').value);
   const entrySource=entry=>batchScope?.classes?.find(s=>s.key===entry.classKey)||batchScope;
   function render(){
     const q=$('search').value.trim(),s=scope(),list=candidates.filter(c=>(!s||s.classes||c.b.classId===s.classId&&c.b.deptId===s.deptId)&&c.b.name.includes(q));$('students').replaceChildren();
     for(const c of list){const btn=document.createElement('button');btn.className='student';const label=s?.classes?scopes.find(x=>x.classId===c.b.classId&&x.deptId===c.b.deptId)?.label:'';btn.textContent=c.b.name+(label?' · '+label:'');btn.disabled=busy;btn.setAttribute('aria-pressed',String(selected===c));btn.onclick=()=>{clearResult();selected=c;render();};$('students').append(btn);}
-    $('selected').textContent=selected?'已选择：'+selected.b.name+'\n任务日期：'+$('date').value:'请点选学生姓名';$('read').disabled=busy||!selected||!C.validDate($('date').value);$('readAll').disabled=busy||!s||!C.validDate($('date').value);$('scope').disabled=busy;$('date').disabled=busy;$('search').disabled=busy;$('reload').disabled=busy;$('stop').hidden=!busy;$('stop').disabled=!!controller?.signal.aborted;
+    $('selected').textContent=selected?'已选择：'+selected.b.name+'\n任务日期：'+$('date').value:'请点选学生姓名';$('read').disabled=busy||!selected||!C.validDate($('date').value);$('readAll').disabled=busy||!s||!C.validDate($('date').value);$('scope').disabled=busy;$('date').disabled=busy;$('search').disabled=busy;$('reload').disabled=busy;$('stop').hidden=!busy||publishing;$('stop').disabled=!!controller?.signal.aborted;$('close').disabled=publishing;
   }
   $('search').oninput=render;$('date').onchange=()=>{clearBatch();render();};$('scope').onchange=()=>{selected=null;clearBatch();render();};$('reload').onclick=locate;
   function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;}
@@ -346,7 +439,7 @@
     card.scrollIntoView({block:'start'});
   }
   function renderBatch(){
-    if(!batch){$('batchResult').hidden=true;return;}$('batchResult').hidden=false;
+    renderPublish();if(!batch){$('batchResult').hidden=true;return;}$('batchResult').hidden=false;
     const ok=batch.entries.filter(e=>e.status==='ok'&&!e.duplicateName).length,review=batch.entries.filter(e=>['review','identity'].includes(e.status)||e.status==='ok'&&e.duplicateName).length,missing=batch.entries.filter(e=>e.status==='no-record').length,failed=batch.entries.filter(e=>['error','changed'].includes(e.status)).length,pending=batch.entries.filter(e=>['pending','reading'].includes(e.status)).length;
     const end=batch.running?'正在读取':batch.stopped?'已停止':batch.error?'核验未完成':'本次读取结束';
     const classLines=(batch.classes||[]).length>1?'\n'+batch.classes.map(c=>(c.label||'班级')+'：'+(c.error?'读取失败，'+c.error:c.total===null?'名单尚未读取':c.read+' / '+c.total+' 名'+(c.finalVerified?'，已核验':''))).join('\n'):'';
@@ -369,10 +462,30 @@
     }
     if(!shown.length)$('batchCards').append(el('p','没有找到符合条件的学生。','muted'));
   }
+  function publication(){return P.snapshot(batch,scopes);}
+  function renderPublish(){
+    $('publishCard').hidden=!batch||batch.running;if(!batch)return;
+    let data,error;try{data=publication();}catch(e){error=P.message(e);}
+    $('publishSummary').textContent=data?'任务日期：'+data.date+' · '+data.classes.length+' 个班级 · '+data.students.length+' 名学生\n可复制打卡 '+data.students.filter(s=>s.status==='ok').length+' 名 · 暂无已完成任务 '+data.students.filter(s=>s.status==='empty').length+' 名 · 待核对或需重读 '+data.students.filter(s=>!['ok','empty'].includes(s.status)).length+' 名':error;
+    $('publishTeacher').disabled=busy||!data||!$('publishToken').value.trim();$('teacherPreview').disabled=busy||!data;$('publishToken').disabled=busy||!data;$('copyTeacherLink').disabled=publishing;
+  }
+  $('teacherLink').href=P.TEACHER_URL;$('teacherLink').style.color='#177d54';
+  $('publishToken').oninput=renderPublish;
+  $('copyTeacherLink').onclick=async()=>{try{await navigator.clipboard.writeText(P.TEACHER_URL);$('copyTeacherLink').textContent='已复制老师网址';}catch{$('publishStatus').textContent='老师固定网址：'+P.TEACHER_URL;}};
+  $('teacherPreview').onclick=()=>{
+    if(busy)return;try{const html=P.page(publication());if(previewURL)URL.revokeObjectURL(previewURL);previewURL=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));const link=document.createElement('a');link.href=previewURL;link.target='_blank';link.rel='noopener noreferrer';host.append(link);link.click();link.remove();$('publishStatus').textContent='已打开本次老师页面预览，尚未发布到网站。';}catch(e){$('publishStatus').textContent=P.message(e);}
+  };
+  $('publishTeacher').onclick=async()=>{
+    if(busy)return;let data,token=$('publishToken').value.trim();try{data=publication();if(!token)throw Error('PUBLISH_TOKEN_REQUIRED');}catch(e){$('publishStatus').textContent=P.message(e);return;}
+    busy=true;publishing=true;controller=new AbortController();render();renderBatch();
+    try{const result=await P.publish({fetcher:window.fetch.bind(window),token,data,signal:controller.signal,onProgress:text=>{if(!closed)$('publishStatus').textContent=text;}});if(!closed){$('publishStatus').textContent='✓ 已提交 '+result.date+'、'+result.students+' 名学生的完成情况。\n请等待网站部署更新，老师刷新原网址后，核对数据日期和更新提交时间。';$('teacherLink').href=P.TEACHER_URL+'?update='+result.commit.slice(0,12);}}
+    catch(e){if(!closed)$('publishStatus').textContent=P.message(e);}
+    finally{token='';$('publishToken').value='';publishing=false;busy=false;if(!closed){render();renderBatch();}}
+  };
   $('batchSearch').oninput=renderBatch;
   async function loadOne(c,{entry=null,detail=true}={}){
     if(busy||!c)return;clearResult();busy=true;controller=new AbortController();const id=++run,date=$('date').value;
-    const linked=entry||(batch?.entries.find(e=>C.sameStudent(e.b,c.b)));if(linked){linked.result=null;linked.status='reading';linked.error=null;}render();renderBatch();
+    const linked=entry||(batch?.entries.find(e=>C.sameStudent(e.b,c.b)));if(linked){linked.result=null;linked.status='reading';linked.error=null;$('publishStatus').textContent='学生结果正在重新读取；需要再次发布，老师网站才会更新。';}render();renderBatch();
     try{const client=C.makeClient(c.w.fetch.bind(c.w),C.ORIGIN,{signal:controller.signal}),result=await C.readStudent({client,b:c.b,date,shouldStop:()=>controller.signal.aborted,onProgress:t=>{if(!closed&&run===id)$('status').textContent=t;}});if(!closed&&run===id){$('status').textContent='✓ 已核对学生姓名、日期和实际完成状态。';if(linked){linked.result=result;linked.status=result.unknown.length?'review':'ok';}if(detail)show(result,{copyAllowed:!linked?.duplicateName});}}
     catch(e){if(!closed&&run===id){$('result').replaceChildren();$('result').hidden=true;$('status').textContent=controller.signal.aborted?'已停止读取。':C.message(e);if(linked){linked.result=null;linked.status=e.message==='NO_CONFIRMED_PLAN'?'no-record':'error';linked.error={code:e.message,text:$('status').textContent};}if(batch&&/HTTP_40[13]|LOGIN|STUDENT_BINDING_MISMATCH/.test(e.message)){batch.finalVerified=false;batch.error=C.message(e);}}}
     finally{busy=false;if(!closed){if(linked&&batch)batch.read=batch.entries.filter(e=>!['pending','reading'].includes(e.status)).length;render();renderBatch();}}
