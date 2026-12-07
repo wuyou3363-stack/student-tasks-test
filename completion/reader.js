@@ -6,32 +6,34 @@
 })(globalThis,function(){
   'use strict';
   const ORIGIN='https://admin.ss-english.com';
-  const ALLOWED={GetPlanList:{method:'GET',keys:['ClassId','deptId','page','limit','StudentId','StuRoleId','IsHavePlan','searchVal']},GetMyHistoryTask:{method:'POST',keys:['UserId']},GetDayPlanById:{method:'POST',keys:['UserId','PlanId']}};
+  const ALLOWED={GetStudentByClassId:{method:'POST',keys:['ClassId','DeptId']},GetPlanList:{method:'GET',keys:['ClassId','deptId','page','limit','StudentId','StuRoleId','IsHavePlan','searchVal']},GetMyHistoryTask:{method:'POST',keys:['UserId']},GetDayPlanById:{method:'POST',keys:['UserId','PlanId']}};
   const positive=v=>/^[1-9]\d*$/.test(String(v));
   function check(ok,code){if(!ok)throw Error(code);}
   function stable(x){return JSON.stringify(x&&typeof x==='object'?Array.isArray(x)?x.map(v=>JSON.parse(stable(v))):Object.fromEntries(Object.keys(x).sort().map(k=>[k,JSON.parse(stable(x[k]))])):x??null);}
   function validDate(d){const p=new Date(d+'T00:00:00Z');return /^\d{4}-\d{2}-\d{2}$/.test(d)&&!Number.isNaN(+p)&&p.toISOString().slice(0,10)===d;}
   function dateOf(p){const d=String(p.DayTime||p.StartTime||'').slice(0,10);check(validDate(d),'PLAN_DATE_UNKNOWN');return d;}
-  function binding(r){
-    check(r&&positive(r.UserId)&&positive(r.ClassId)&&positive(r.DeptId)&&typeof r.TrueName==='string'&&r.TrueName.trim(),'STUDENT_BINDING_UNKNOWN');
-    return {userId:String(r.UserId),classId:String(r.ClassId),deptId:String(r.DeptId),name:r.TrueName.trim()};
+  function binding(r,{allowUnnamed=false}={}){
+    const name=typeof r?.TrueName==='string'?r.TrueName.trim():'';
+    check(r&&positive(r.UserId)&&positive(r.ClassId)&&positive(r.DeptId)&&(allowUnnamed||name),'STUDENT_BINDING_UNKNOWN');
+    return {userId:String(r.UserId),classId:String(r.ClassId),deptId:String(r.DeptId),name};
   }
   function sameStudent(a,b){return a.userId===b.userId&&a.classId===b.classId&&a.deptId===b.deptId&&a.name===b.name;}
-  function makeClient(fetcher,origin){
+  function makeClient(fetcher,origin,{signal}={}){
     check(origin===ORIGIN,'OFFICIAL_SITE_REQUIRED');
     async function request(endpoint,params){
       const rule=ALLOWED[endpoint];check(rule&&stable(Object.keys(params).sort())===stable(rule.keys.slice().sort()),'READONLY_ENDPOINT_REQUIRED');
       for(const [k,v]of Object.entries(params))check(['StudentId','StuRoleId','searchVal'].includes(k)?v==='':positive(v),'QUERY_SCOPE_INVALID');
       if(endpoint==='GetPlanList')check(params.IsHavePlan==='1'&&Number(params.limit)<=55&&Number(params.page)<=100,'QUERY_SCOPE_INVALID');
       const body=new URLSearchParams(params),path='/Plan/DayPlan/'+endpoint,url=origin+path+(rule.method==='GET'?'?'+body:'');
-      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
+      check(!signal?.aborted,'READ_CANCELLED');
+      const controller=new AbortController(),abort=()=>controller.abort(),timer=setTimeout(abort,20000);signal?.addEventListener('abort',abort,{once:true});
       try{
         const response=await fetcher(url,{method:rule.method,credentials:'same-origin',redirect:'error',cache:'no-store',signal:controller.signal,headers:{'X-Requested-With':'XMLHttpRequest',...(rule.method==='POST'?{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'}:{})},...(rule.method==='POST'?{body}:{})});
         check(response.ok,'HTTP_'+response.status);
         const actual=new URL(response.url||url);check(actual.origin===origin&&actual.pathname===path,'LOGIN_OR_REDIRECT');
         let value;try{value=await response.json();}catch{throw Error('LOGIN_OR_NON_JSON');}
         check(value&&typeof value==='object'&&!Array.isArray(value),'RESPONSE_UNKNOWN');return value;
-      }finally{clearTimeout(timer);}
+      }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
     }
     async function plans(b){
       const rows=[],seen=new Set();let total=null;
@@ -39,7 +41,7 @@
         const r=await request('GetPlanList',{ClassId:b.classId,deptId:b.deptId,page:String(page),limit:'55',StudentId:'',StuRoleId:'',IsHavePlan:'1',searchVal:''});
         check(r.code!=null&&Number(r.code)===0&&Array.isArray(r.data)&&r.count!=null&&r.count!==''&&Number.isSafeInteger(Number(r.count))&&Number(r.count)>=0,'PLAN_LIST_UNKNOWN');
         check(total===null||total===Number(r.count),'SNAPSHOT_CHANGED');total=Number(r.count);
-        for(const row of r.data){const bb=binding(row);check(bb.classId===b.classId&&bb.deptId===b.deptId&&!seen.has(bb.userId),'STUDENT_BINDING_MISMATCH');seen.add(bb.userId);rows.push(row);}
+        for(const row of r.data){const bb=binding(row,{allowUnnamed:true});check(bb.classId===b.classId&&bb.deptId===b.deptId&&!seen.has(bb.userId),'STUDENT_BINDING_MISMATCH');seen.add(bb.userId);rows.push(row);}
         check(rows.length<=total,'PLAN_LIST_UNKNOWN');
         if(rows.length===total)return rows;
         check(r.data.length,'PLAN_LIST_INCOMPLETE');
@@ -50,8 +52,19 @@
       const r=await request('GetMyHistoryTask',{UserId:b.userId});check(r.state==='success'&&Array.isArray(r.data),'HISTORY_UNKNOWN');
       const seen=new Set();for(const p of r.data){check(positive(p.Id)&&!seen.has(String(p.Id)),'HISTORY_UNKNOWN');seen.add(String(p.Id));dateOf(p);if(p.UserId!=null)check(String(p.UserId)===b.userId,'STUDENT_BINDING_MISMATCH');}return r.data;
     }
+    async function roster(scope){
+      const r=await request('GetStudentByClassId',{ClassId:String(scope.classId),DeptId:String(scope.deptId)});
+      check(r.state==='success'&&Array.isArray(r.data),'ROSTER_UNKNOWN');
+      const ids=new Set(),students=[];
+      for(const row of r.data){
+        if([true,1,'1','true'].includes(row.IsDel))continue;
+        for(const [field,value]of [['ClassId',scope.classId],['DeptId',scope.deptId]])if(row[field]!=null)check(String(row[field])===String(value),'STUDENT_BINDING_MISMATCH');
+        const b=binding({...row,ClassId:scope.classId,DeptId:scope.deptId},{allowUnnamed:true});check(!ids.has(b.userId),'ROSTER_DUPLICATE');ids.add(b.userId);students.push(b);
+      }
+      return students.sort((a,b)=>a.userId.localeCompare(b.userId));
+    }
     async function detail(b,p){const r=await request('GetDayPlanById',{UserId:b.userId,PlanId:String(p.Id)});check(r.state==='success'&&Array.isArray(r.data?.PlanList),'DETAIL_UNKNOWN');return r.data;}
-    return {request,plans,history,detail};
+    return {request,plans,history,detail,roster};
   }
   function selectPlans(row,history,date,b){
     const selected=new Map();
@@ -130,30 +143,88 @@
   }
   function diagnostics(result){
     const unknown=new Set(result.unknown);
-    return {type:'顺势完成情况字段核对',version:'2026-12-07-test3',student:result.name,date:result.date,completed:result.completed,total:result.total,queriedAt:result.finishedAt,
+    return {type:'顺势完成情况字段核对',version:'2026-12-07-test4',student:result.name,date:result.date,completed:result.completed,total:result.total,queriedAt:result.finishedAt,
       problems:result.tasks.flatMap((t,n)=>unknown.has(t.id)?[{row:n+1,status:t.complete?'已完成':'未完成',missing:t.labelIssues?.length?t.labelIssues:['打卡分类待核对'],module:t.module||null,book:t.book||null,version:t.version||null,unit:t.unit||null,studyType:t.type||null,category:t.category||null,target:t.target,progress:t.progress,fields:t.rawLabels||null}]:[])};
   }
-  async function readStudent({client,b,date,onProgress=()=>{}}){
+  async function readStudent({client,b,date,onProgress=()=>{},preparedRow=null,shouldStop=()=>false}){
     check(validDate(date),'DATE_INVALID');const startedAt=new Date().toISOString();
+    const call=async fn=>{check(!shouldStop(),'READ_CANCELLED');return fn();};
     onProgress('正在核对学生姓名和任务日期……');
-    const beforeRows=await client.plans(b),row=beforeRows.find(x=>String(x.UserId)===b.userId);
+    const beforeRows=preparedRow?[preparedRow]:await call(()=>client.plans(b)),row=beforeRows.find(x=>String(x.UserId)===b.userId);
     check(row&&sameStudent(binding(row),b),'STUDENT_BINDING_MISMATCH');
-    const beforeHistory=await client.history(b),plans=selectPlans(row,beforeHistory,date,b);
+    const beforeHistory=await call(()=>client.history(b)),plans=selectPlans(row,beforeHistory,date,b);
     check(plans.length,'NO_CONFIRMED_PLAN');check(plans.length<=12,'TOO_MANY_PLANS');
     let tasks=[];const originals=[];
-    for(let n=0;n<plans.length;n++){onProgress('正在读取任务明细 '+(n+1)+' / '+plans.length+'……');const detail=await client.detail(b,plans[n]);originals.push(stable(detail));tasks.push(...extract(detail,b,plans[n]));}
+    for(let n=0;n<plans.length;n++){onProgress('正在读取任务明细 '+(n+1)+' / '+plans.length+'……');const detail=await call(()=>client.detail(b,plans[n]));originals.push(stable(detail));tasks.push(...extract(detail,b,plans[n]));}
     check(new Set(tasks.map(x=>x.id)).size===tasks.length,'DUPLICATE_TASK');
     onProgress('正在再次核对，检查读取期间有无变动……');
-    for(let n=0;n<plans.length;n++)check(stable(await client.detail(b,plans[n]))===originals[n],'SNAPSHOT_CHANGED');
-    const afterHistory=await client.history(b),afterRows=await client.plans(b),afterRow=afterRows.find(x=>String(x.UserId)===b.userId);
+    for(let n=0;n<plans.length;n++)check(stable(await call(()=>client.detail(b,plans[n])))===originals[n],'SNAPSHOT_CHANGED');
+    const afterHistory=await call(()=>client.history(b)),afterRows=preparedRow?[preparedRow]:await call(()=>client.plans(b)),afterRow=afterRows.find(x=>String(x.UserId)===b.userId);
     check(afterRow&&sameStudent(binding(afterRow),b),'STUDENT_BINDING_MISMATCH');
     check(stable(plans)===stable(selectPlans(afterRow,afterHistory,date,b)),'SNAPSHOT_CHANGED');
     const formatted=format(b.name,tasks);
-    return {name:b.name,date,startedAt,finishedAt:new Date().toISOString(),tasks,completed:tasks.filter(t=>t.complete).length,total:tasks.length,planCount:plans.length,...formatted};
+    const planSummaries=plans.map(p=>{const rows=tasks.filter(t=>t.planId===p.Id);return {Id:p.Id,completed:rows.filter(t=>t.complete).length,total:rows.length};});
+    return {name:b.name,date,startedAt,finishedAt:new Date().toISOString(),tasks,completed:tasks.filter(t=>t.complete).length,total:tasks.length,planCount:plans.length,planSummaries,...formatted};
+  }
+  function gradeOf(name){
+    const text=String(name||'').trim(),n=text.match(/(?:^|[^\d])([1-9])\s*[.．年]/);if(n)return Number(n[1]);
+    const zh=text.match(/([一二三四五六七八九])年级/);return zh?'一二三四五六七八九'.indexOf(zh[1])+1:0;
+  }
+  function planHints(row,b){
+    const out={UserId:b.userId,ClassId:b.classId,DeptId:b.deptId,TrueName:b.name};
+    // Class counters were read earlier. Use them to discover plan IDs, while each
+    // student's fresh history/detail supplies the completion counters.
+    if(row)for(const [key,p]of Object.entries(row))if(p&&typeof p==='object'&&!Array.isArray(p)&&positive(p.Id)&&(p.DayTime||p.StartTime))out[key]={Id:p.Id,UserId:b.userId,ClassId:b.classId,DeptId:b.deptId,DayTime:p.DayTime,StartTime:p.StartTime};
+    return out;
+  }
+  function fatalRead(e){return /HTTP_40[13]|LOGIN|REDIRECT|STUDENT_BINDING_MISMATCH/.test(e?.message||'');}
+  async function readBatch({client,anchor,date,signal,onUpdate=()=>{}}){
+    check(validDate(date),'DATE_INVALID');check(positive(anchor.classId)&&positive(anchor.deptId),'STUDENT_BINDING_UNKNOWN');
+    const startedAt=new Date().toISOString();let halted=false,next=0;
+    const stopped=()=>halted||!!signal?.aborted;
+    const [roster,rows]=await Promise.all([client.roster(anchor),client.plans(anchor)]);
+    check(roster.some(b=>sameStudent(b,anchor)),'STUDENT_BINDING_MISMATCH');
+    const rosterMap=new Map(roster.map(b=>[b.userId,b]));
+    for(const row of rows){const b=binding(row,{allowUnnamed:true});check(rosterMap.has(b.userId)&&sameStudent(b,rosterMap.get(b.userId)),'STUDENT_BINDING_MISMATCH');}
+    const nameCounts=new Map();for(const b of roster)if(b.name)nameCounts.set(b.name,(nameCounts.get(b.name)||0)+1);
+    const batch={date,startedAt,finishedAt:null,total:roster.length,read:0,running:true,stopped:false,finalVerified:false,error:null,entries:roster.map((b,n)=>({b,displayName:b.name||'姓名未登记（记录 '+(n+1)+'）',grade:gradeOf(b.name),duplicateName:!!b.name&&nameCounts.get(b.name)>1,status:'pending',result:null,error:null}))};
+    const rowMap=new Map(rows.map(row=>[String(row.UserId),row]));onUpdate(batch);
+    async function worker(){
+      while(!stopped()){
+        const index=next++;if(index>=batch.entries.length)return;const entry=batch.entries[index];
+        if(!entry.b.name){entry.status='identity';entry.error={code:'STUDENT_NAME_MISSING',text:'该账号未登记学生姓名，请先在顺势原页面核对。未按登录账号推测姓名。'};batch.read++;onUpdate(batch);continue;}
+        entry.status='reading';onUpdate(batch);
+        try{const result=await readStudent({client,b:entry.b,date,preparedRow:planHints(rowMap.get(entry.b.userId),entry.b),shouldStop:stopped});entry.result=result;entry.status=result.unknown.length?'review':'ok';}
+        catch(e){
+          if(signal?.aborted||e.message==='READ_CANCELLED'){entry.status='pending';entry.error=null;return;}
+          entry.error={code:e.message,text:message(e)};entry.status=e.message==='NO_CONFIRMED_PLAN'?'no-record':'error';
+          if(fatalRead(e)){halted=true;batch.error=message(e);}
+        }
+        batch.read++;onUpdate(batch);
+      }
+    }
+    await Promise.all([worker(),worker()]);
+    batch.stopped=!!signal?.aborted;
+    if(!stopped()){
+      try{
+        const [afterRoster,afterRows]=await Promise.all([client.roster(anchor),client.plans(anchor)]);
+        check(stable(roster)===stable(afterRoster),'ROSTER_CHANGED');
+        const afterMap=new Map(afterRows.map(r=>[String(r.UserId),r]));
+        for(const row of afterRows){const b=binding(row,{allowUnnamed:true});check(rosterMap.has(b.userId)&&sameStudent(b,rosterMap.get(b.userId)),'STUDENT_BINDING_MISMATCH');}
+        for(const entry of batch.entries){
+          if(!entry.result)continue;
+          const after=afterMap.get(entry.b.userId),before=rowMap.get(entry.b.userId),observed=after?selectPlans(after,[],date,entry.b):[],old=before?selectPlans(before,[],date,entry.b):[],plans=entry.result.planSummaries;
+          const changed=observed.some(p=>{const found=plans.find(s=>s.Id===p.Id);return !found||['completed','total'].some(k=>p[k]!=null&&Number(p[k])!==found[k]);})||old.some(p=>!observed.some(q=>q.Id===p.Id));
+          if(changed){entry.result=null;entry.status='changed';entry.error={code:'SNAPSHOT_CHANGED',text:'该学生在本次读取后又有任务变化，请点“重新读取”。'};}
+        }
+        batch.finalVerified=true;
+      }catch(e){batch.error=message(e);}
+    }
+    batch.running=false;batch.finishedAt=new Date().toISOString();onUpdate(batch);return batch;
   }
   const errors={OFFICIAL_SITE_REQUIRED:'请先在 Safari 登录顺势每日任务页面，再点这个书签。',STUDENT_BINDING_UNKNOWN:'当前页面没有可确认的学生信息，请先在原页面搜索一名学生。',STUDENT_BINDING_MISMATCH:'学生身份与当前班级记录不一致，已停止。请返回原页面重新搜索。',NO_CONFIRMED_PLAN:'没有查到该日期可核对的任务记录，不能据此认定没有任务。请核对日期和原页面。',SNAPSHOT_CHANGED:'读取期间任务或完成状态发生变化。这次结果已丢弃，请稍后重新读取。',SUMMARY_DISAGREES:'官方汇总数量与明细不一致，已停止生成打卡文字。请先核对原页面。',COMPLETION_UNKNOWN:'发现无法识别的完成状态，已停止生成，避免误报。',TASK_LABEL_UNKNOWN:'任务名称或学习类型不完整，已停止生成，请核对原页面。'};
-  function message(e){const code=e?.message||String(e);if(/HTTP_40[13]|LOGIN|redirect|Failed to fetch|Load failed/.test(code))return '登录已失效、页面跳转或网络请求被拦截。请返回顺势页面确认仍可查看明细，再重新打开助手。';if(/Abort/.test(code)||e?.name==='AbortError')return '读取超时，请确认手机网络后重试。';return errors[code]||'本次未能完成核对，请返回原页面检查。错误：'+code;}
-  return {ORIGIN,positive,validDate,binding,sameStudent,makeClient,selectPlans,extract,format,diagnostics,readStudent,message,stable};
+  function message(e){const code=e?.message||String(e);if(code==='ROSTER_CHANGED')return '读取期间班级名单发生变化，本次结果暂不能复制，请重新读取。';if(code==='READ_CANCELLED')return '已停止读取。';if(/HTTP_40[13]|LOGIN|redirect|Failed to fetch|Load failed/.test(code))return '登录已失效、页面跳转或网络请求被拦截。请返回顺势页面确认仍可查看明细，再重新打开助手。';if(/Abort/.test(code)||e?.name==='AbortError')return '读取超时，请确认手机网络后重试。';return errors[code]||'本次未能完成核对，请返回原页面检查。错误：'+code;}
+  return {ORIGIN,positive,validDate,binding,sameStudent,makeClient,selectPlans,extract,format,diagnostics,readStudent,readBatch,gradeOf,message,stable};
 });
 
 (function(){
@@ -168,15 +239,18 @@
   const oldOverflow=document.documentElement.style.overflow;document.documentElement.style.overflow='hidden';
   shadow.innerHTML=`<style>
   :host{all:initial}*{box-sizing:border-box}section{font:16px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;color:#203c31;background:#f3f7f4;height:100vh;height:100dvh;overflow:auto;-webkit-overflow-scrolling:touch;padding:0 14px calc(24px + env(safe-area-inset-bottom));text-align:left;letter-spacing:normal}header{position:sticky;top:0;z-index:2;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 0;background:#f3f7f4}h1{font-size:21px;margin:0}h2{font-size:20px;margin:0 0 10px}h3{font-size:17px;margin:0 0 8px}.badge{font-size:12px;color:#177f55}button,input,select,textarea{font:inherit}button{border:1px solid #bfd9c9;background:#fff;color:#17774e;padding:11px 14px;border-radius:12px;cursor:pointer;min-height:44px}button.primary{color:white;background:#168250;border-color:#168250;width:100%;font-weight:650}button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus,select:focus,textarea:focus{outline:2px solid #389b70;outline-offset:2px}.card{background:#fff;border:1px solid #deebe3;border-radius:18px;padding:18px;margin:0 0 14px;min-width:0}p{margin:8px 0}.muted{font-size:14px;color:#61766c}.note{background:#edf6ef;border-radius:12px;padding:12px;color:#36644e;white-space:pre-wrap}.error{background:#fff1e7;color:#824612}label{display:block;margin:12px 0 5px;font-weight:600}input,select,textarea{color:#203c31;background:white;width:100%;min-width:0;border:1px solid #bfd7c7;border-radius:10px;padding:12px}textarea{min-height:240px;line-height:1.65;resize:vertical}#status{white-space:pre-wrap;margin-top:12px;overflow-wrap:anywhere}.student{width:100%;text-align:left;margin-top:8px;display:block}.student[aria-pressed=true]{border-color:#168250;background:#eaf6ee}.row{padding:12px 0;border-top:1px solid #e7eee9;overflow-wrap:anywhere}.row b{font-size:16px}.raw{font-size:13px;color:#63756b}.ok{color:#138451}.pending{color:#9b6525}.summary{font-size:25px;font-weight:750;color:#157b50}details summary{cursor:pointer;padding:8px 0;font-weight:650}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}.actions button{flex:1;min-width:125px}[hidden]{display:none!important}.done{background:#ecf7ef}.stamp{font-size:13px;color:#647a6e;overflow-wrap:anywhere}.wrap{max-width:700px;margin:auto}
-  </style><section role="dialog" aria-modal="true" aria-label="手机完成情况查询测试版"><div class="wrap"><header><div><h1>完成情况查询</h1><span class="badge">手机测试版 · 先核对一名学生</span></div><button id="close">返回原页</button></header>
-  <div class="card"><p>按顺势的实际完成状态读取。结果只留在当前页面，可先与原明细逐项核对。</p><p class="muted">这是所选日期任务的当前完成情况；不是“今天新增完成量”。</p></div>
-  <div class="card"><h2>① 选择学生和日期</h2><p id="source" class="muted"></p><label for="search">查找当前表格中的学生</label><input id="search" placeholder="输入姓名" autocomplete="off"><div id="students"></div><button id="reload" style="margin-top:12px">重新识别当前表格</button><label for="date">任务日期</label><input id="date" type="date"><p id="selected" class="note"></p><button id="read" class="primary" disabled>读取这名学生的完成情况</button><div id="status" role="status" aria-live="polite"></div></div>
-  <div id="result" hidden></div><p class="muted">本助手没有布置任务、删除任务或重置学习的功能。关闭后返回顺势原页面。</p></div></section>`;
+  .chips{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.chips button{padding:8px 13px;border-radius:24px}.chips button[aria-pressed=true]{background:#168250;color:#fff}.smallhead{display:flex;justify-content:space-between;align-items:center;gap:10px}.grade{font-size:13px;color:#157d51;background:#eaf5ee;padding:4px 9px;border-radius:8px;white-space:nowrap}.name{font-size:20px;font-weight:750}.batchcard{margin:12px 0;padding:16px;background:#fff;border:1px solid #d9e8df;border-radius:16px;overflow-wrap:anywhere}.batchcard p{margin:6px 0}.batchcard textarea{min-height:200px}progress{width:100%;height:12px;accent-color:#168250;margin-top:12px}.stopping{color:#9b6525}.resulttop{scroll-margin-top:100px}.secondary{width:100%;margin-top:10px}#batchSummary,#batchProgress{white-space:pre-wrap}#singleFold{margin-top:18px;border-top:1px solid #e6eee8;padding-top:10px}
+  </style><section role="dialog" aria-modal="true" aria-label="手机完成情况查询"><div class="wrap"><header><div><h1>完成情况查询</h1><span class="badge">手机批量版 4 · 全部读取，按年级查看</span></div><button id="close">返回原页</button></header>
+  <div class="card"><p>一次读取当前顺势班级的全部学生，再按年级查找。打卡文字只包含实际已完成的任务。</p><p class="muted">结果保留在当前页面。每位学生都标明核对时间；查看的是所选日期任务在查询时的完成状态。</p></div>
+  <div class="card"><h2>① 选择班级和日期</h2><p id="source" class="muted"></p><label for="scope">顺势班级</label><select id="scope" aria-label="顺势班级"></select><label for="date">任务日期</label><input id="date" type="date"><p class="muted">读取全部名单，不受原表格分页或姓名搜索限制。读取期间请保持当前页面打开。</p><button id="readAll" class="primary" disabled>读取全部学生的完成情况</button><button id="stop" class="secondary" hidden>停止读取</button><progress id="progress" hidden max="1" value="0" aria-label="读取进度"></progress><p id="batchProgress" role="status" aria-live="polite"></p>
+  <details id="singleFold"><summary>只查一名学生／重新识别原表格</summary><label for="search">查找学生</label><input id="search" placeholder="输入姓名" autocomplete="off"><div id="students"></div><button id="reload" style="margin-top:12px">重新识别当前表格</button><p id="selected" class="note"></p><button id="read" class="primary" disabled>读取这名学生的完成情况</button><div id="status" role="status" aria-live="polite"></div></details></div>
+  <div id="batchResult" class="card resulttop" hidden><h2>② 按年级查看结果</h2><p id="batchSummary" class="note"></p><div id="grades" class="chips" aria-label="按年级分类"></div><label for="batchSearch">搜索学生姓名</label><input id="batchSearch" placeholder="输入姓名，找到后逐人复制" autocomplete="off"><p id="batchCount" class="muted"></p><div id="batchCards"></div></div>
+  <div id="result" hidden></div><p class="muted">本助手只查询，不布课、不删除或重置学习，也不上传查询结果。</p></div></section>`;
   document.documentElement.append(host);
-  const $=id=>shadow.getElementById(id);let candidates=[],selected=null,busy=false,closed=false,run=0;
-  const today=new Date();$('date').value=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-');
-  function close(){closed=true;run++;host.remove();if(oldViewport){if(oldContent===null)viewport.removeAttribute('content');else viewport.setAttribute('content',oldContent);}else viewport.remove();document.documentElement.style.overflow=oldOverflow;delete globalThis[KEY];}
-  globalThis[KEY]={host,version:'2026-12-07-test3',focus:()=>shadow.querySelector('section').scrollTo(0,0)};$('close').onclick=close;
+  const $=id=>shadow.getElementById(id);let candidates=[],scopes=[],selected=null,busy=false,closed=false,run=0,controller=null,batch=null,batchScope=null,grade='all';
+  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()),part=k=>parts.find(p=>p.type===k).value;$('date').value=part('year')+'-'+part('month')+'-'+part('day');
+  function close(){closed=true;run++;controller?.abort();host.remove();if(oldViewport){if(oldContent===null)viewport.removeAttribute('content');else viewport.setAttribute('content',oldContent);}else viewport.remove();document.documentElement.style.overflow=oldOverflow;delete globalThis[KEY];}
+  globalThis[KEY]={host,version:'2026-12-07-test4',focus:()=>shadow.querySelector('section').scrollTo(0,0)};$('close').onclick=close;
   function windows(){const out=[],seen=new Set();function visit(w,depth){try{if(depth>4||seen.has(w)||w.location.origin!==C.ORIGIN)return;seen.add(w);out.push(w);for(let n=0;n<w.frames.length;n++)visit(w.frames[n],depth+1);}catch{}}visit(window,0);return out;}
   function locate(){
     const found=new Map(),conflicts=new Set();
@@ -185,22 +259,26 @@
       const cache=w.layui?.table?.cache;if(!cache||typeof cache!=='object')continue;
       for(const rows of Object.values(cache)){if(!Array.isArray(rows))continue;for(const row of rows){try{const b=C.binding(row),key=b.classId+':'+b.deptId+':'+b.userId,old=found.get(key);if(old&&!C.sameStudent(old.b,b))conflicts.add(key);else found.set(key,{b,w});}catch{}}}
     }
-    candidates=[...found].filter(([k])=>!conflicts.has(k)).map(([,v])=>v).sort((a,b)=>a.b.name.localeCompare(b.b.name,'zh-CN'));selected=null;
+    candidates=[...found].filter(([k])=>!conflicts.has(k)).map(([,v])=>v).sort((a,b)=>a.b.name.localeCompare(b.b.name,'zh-CN'));selected=null;scopes=[];
+    for(const c of candidates){const key=c.b.classId+':'+c.b.deptId;if(scopes.some(s=>s.key===key))continue;let label='';for(const select of c.w.document.querySelectorAll('select[name=ClassId],select#ClassId')){const option=[...select.options].find(o=>o.value===c.b.classId);if(option?.textContent.trim())label=option.textContent.trim();}scopes.push({key,label:label||'当前班级（例：'+c.b.name+'）',anchor:c.b,w:c.w});}
+    $('scope').replaceChildren();if(scopes.length!==1){const option=document.createElement('option');option.value='';option.textContent=scopes.length?'请选择要读取的班级':'先在顺势每日任务中搜索一名学生';$('scope').append(option);}for(const s of scopes){const option=document.createElement('option');option.value=s.key;option.textContent=s.label;$('scope').append(option);}if(scopes.length===1)$('scope').value=scopes[0].key;
     $('source').textContent=candidates.length?'已识别当前顺势表格中的 '+candidates.length+' 名学生。找不到时，先返回原页搜索姓名，再点助手书签。':'尚未识别到学生。请返回顺势“每日任务”，搜索一名学生，等表格出现结果后再打开助手。';
-    $('search').value='';$('result').hidden=true;$('status').textContent='';render();
+    $('search').value='';clearBatch();$('status').textContent='';render();
   }
   function clearResult(){run++;$('result').hidden=true;$('result').replaceChildren();$('status').textContent='';}
+  function clearBatch(){clearResult();batch=null;batchScope=null;grade='all';$('batchResult').hidden=true;$('batchCards').replaceChildren();$('batchSearch').value='';$('batchProgress').textContent='';$('progress').hidden=true;}
+  const scope=()=>scopes.find(s=>s.key===$('scope').value);
   function render(){
-    const q=$('search').value.trim(),list=candidates.filter(c=>c.b.name.includes(q));$('students').replaceChildren();
+    const q=$('search').value.trim(),s=scope(),list=candidates.filter(c=>(!s||c.b.classId===s.anchor.classId&&c.b.deptId===s.anchor.deptId)&&c.b.name.includes(q));$('students').replaceChildren();
     for(const c of list){const btn=document.createElement('button');btn.className='student';btn.textContent=c.b.name;btn.disabled=busy;btn.setAttribute('aria-pressed',String(selected===c));btn.onclick=()=>{clearResult();selected=c;render();};$('students').append(btn);}
-    $('selected').textContent=selected?'已选择：'+selected.b.name+'\n任务日期：'+$('date').value:'请点选学生姓名';$('read').disabled=busy||!selected||!C.validDate($('date').value);$('date').disabled=busy;$('search').disabled=busy;$('reload').disabled=busy;
+    $('selected').textContent=selected?'已选择：'+selected.b.name+'\n任务日期：'+$('date').value:'请点选学生姓名';$('read').disabled=busy||!selected||!C.validDate($('date').value);$('readAll').disabled=busy||!s||!C.validDate($('date').value);$('scope').disabled=busy;$('date').disabled=busy;$('search').disabled=busy;$('reload').disabled=busy;$('stop').hidden=!busy;$('stop').disabled=!!controller?.signal.aborted;
   }
-  $('search').oninput=render;$('date').onchange=()=>{clearResult();render();};$('reload').onclick=locate;
+  $('search').oninput=render;$('date').onchange=()=>{clearBatch();render();};$('scope').onchange=()=>{selected=null;clearBatch();render();};$('reload').onclick=locate;
   function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;}
-  async function copy(text,button,area){try{await navigator.clipboard.writeText(text);button.textContent='已复制';}catch{area.focus();area.select();area.setSelectionRange(0,area.value.length);try{if(document.execCommand('copy'))button.textContent='已复制';else button.textContent='已选中，请长按复制';}catch{button.textContent='已选中，请长按复制';}}}
-  function show(result){
+  async function copy(text,button,area){try{await navigator.clipboard.writeText(text);button.textContent='已复制';}catch{const details=area.closest('details');if(details)details.open=true;area.focus();area.select();area.setSelectionRange(0,area.value.length);try{if(document.execCommand('copy'))button.textContent='已复制';else button.textContent='已选中，请长按复制';}catch{button.textContent='已选中，请长按复制';}}}
+  function show(result,{fromBatch=false,copyAllowed=true}={}){
     const root=$('result');root.replaceChildren();root.hidden=false;
-    const card=el('div',null,'card');card.style.scrollMarginTop='100px';card.append(el('h2',result.name),el('p','任务日期：'+result.date),el('p','已完成 '+result.completed+' / '+result.total+' 项','summary'),el('p','核对时间：'+new Date(result.finishedAt).toLocaleString('zh-CN',{hour12:false})+' · '+result.planCount+' 份任务记录','stamp'));
+    const card=el('div',null,'card');card.style.scrollMarginTop='100px';if(fromBatch){const back=el('button','收起学生明细');back.onclick=()=>{$('result').hidden=true;$('result').replaceChildren();$('batchResult').scrollIntoView({block:'start'});};card.append(back);}card.append(el('h2',result.name),el('p','任务日期：'+result.date),el('p','已完成 '+result.completed+' / '+result.total+' 项','summary'),el('p','核对时间：'+new Date(result.finishedAt).toLocaleString('zh-CN',{hour12:false})+' · '+result.planCount+' 份任务记录','stamp'));
     if(result.unknown.length){
       card.append(el('p','已读到 '+result.total+' 项任务，其中 '+result.unknown.length+' 项名称或分类需要核对。完成数量照常显示，打卡文字暂未生成。','note error'));
       const problem=el('details'),summary=el('summary','查看需要核对的 '+result.unknown.length+' 项任务');problem.open=true;problem.append(summary);
@@ -210,6 +288,7 @@
       const debugText=JSON.stringify(C.diagnostics(result),null,2),debugDetails=el('details'),debugSummary=el('summary','核对信息（复制给我继续检查）'),area=el('textarea');area.readOnly=true;area.value=debugText;area.setAttribute('aria-label','任务字段核对信息');debugDetails.append(debugSummary,area);card.append(debugDetails);
       const btn=el('button','复制核对信息','primary');btn.style.marginTop='12px';btn.onclick=()=>{debugDetails.open=true;copy(debugText,btn,area);};card.append(btn,el('p','核对信息仅含姓名、日期和出错任务的名称字段，不含登录账号或令牌。','muted'));
     }
+    else if(!copyAllowed)card.append(el('p','班级中有同名记录，请先在顺势原页面核对身份，再复制打卡内容。','note error'));
     else if(!result.completed)card.append(el('p','当前没有已完成任务，未生成打卡文字。','note'));
     else{
       card.append(el('h3','打卡文字预览（先核对后使用）'));
@@ -225,13 +304,45 @@
     }
     card.scrollIntoView({block:'start'});
   }
-  $('read').onclick=async()=>{
-    if(busy||!selected)return;clearResult();busy=true;const id=++run,c=selected,date=$('date').value;render();
-    try{const client=C.makeClient(c.w.fetch.bind(c.w),C.ORIGIN),result=await C.readStudent({client,b:c.b,date,onProgress:t=>{if(!closed&&run===id)$('status').textContent=t;}});if(!closed&&run===id){$('status').textContent='✓ 已核对。请与顺势原明细比较姓名、日期、已完成项和加做项。';show(result);}}
-    catch(e){if(!closed&&run===id){$('result').replaceChildren();$('result').hidden=true;$('status').textContent=C.message(e);}}
-    finally{busy=false;if(!closed)render();}
+  function renderBatch(){
+    if(!batch){$('batchResult').hidden=true;return;}$('batchResult').hidden=false;
+    const ok=batch.entries.filter(e=>e.status==='ok'&&!e.duplicateName).length,review=batch.entries.filter(e=>['review','identity'].includes(e.status)||e.status==='ok'&&e.duplicateName).length,missing=batch.entries.filter(e=>e.status==='no-record').length,failed=batch.entries.filter(e=>['error','changed'].includes(e.status)).length,pending=batch.entries.filter(e=>['pending','reading'].includes(e.status)).length;
+    const end=batch.running?'正在读取':batch.stopped?'已停止':batch.error?'核验未完成':'本次读取结束';
+    $('batchProgress').textContent=end+'：'+batch.read+' / '+batch.total+' 名学生'+(batch.running?'\n正在逐人读取并核对任务状态……':'');$('progress').hidden=false;$('progress').max=Math.max(1,batch.total);$('progress').value=batch.read;
+    $('batchSummary').textContent='任务日期：'+batch.date+' · 全班 '+batch.total+' 名\n已处理 '+batch.read+' 名 · 正常 '+ok+' 名 · 待核对 '+review+' 名 · 未查到记录 '+missing+' 名 · 失败或变化 '+failed+' 名 · 未读取 '+pending+' 名'+(batch.running?'\n核验结束后可逐人复制。':batch.error?'\n'+batch.error:batch.stopped?'\n本次没有完成名单核验，请重新读取后再复制。':'\n每位学生的结果以各自标注的核对时间为准。');
+    const values=['all',...new Set(batch.entries.map(e=>e.grade).sort((a,b)=>(a||99)-(b||99)))];$('grades').replaceChildren();
+    for(const value of values){const button=el('button',value==='all'?'全部年级':value?value+'年级':'未标年级');button.setAttribute('aria-pressed',String(grade===value));button.onclick=()=>{grade=value;renderBatch();};$('grades').append(button);}
+    const query=$('batchSearch').value.trim(),shown=batch.entries.filter(e=>(grade==='all'||e.grade===grade)&&e.displayName.includes(query));$('batchCount').textContent='当前显示 '+shown.length+' 名学生';$('batchCards').replaceChildren();
+    for(const entry of shown){
+      const box=el('article',null,'batchcard');box.dataset.student=entry.b.userId;const head=el('div',null,'smallhead');head.append(el('span',entry.displayName,'name'),el('span',entry.grade?entry.grade+'年级':'未标年级','grade'));box.append(head);
+      if(entry.result){const r=entry.result;box.append(el('p','已完成 '+r.completed+' / '+r.total+' 项','ok'),el('p','核对时间：'+new Date(r.finishedAt).toLocaleTimeString('zh-CN',{hour12:false}),'stamp'));
+        if(entry.duplicateName)box.append(el('p','班级中有同名记录，请先在原页面核对学生身份。','note error'));
+        if(r.unknown.length)box.append(el('p','有 '+r.unknown.length+' 项任务名称或分类待核对，请查看明细。','pending'));
+        else if(!r.completed)box.append(el('p','暂无已完成任务','muted'));
+        if(r.text&&!entry.duplicateName){const preview=el('details'),summary=el('summary','查看打卡文字'),area=el('textarea');area.value=r.text;area.readOnly=true;area.setAttribute('aria-label','打卡文字预览：'+entry.b.name);preview.append(summary,area);box.append(preview);const button=el('button','复制 '+entry.b.name+' 的已完成任务','primary');button.disabled=busy||!batch.finalVerified;button.onclick=()=>copy(r.text,button,area);box.append(button);}
+        const details=el('button',r.unknown.length?'查看问题和明细':'查看完成／未完成明细');details.disabled=busy||!batch.finalVerified;details.onclick=()=>show(r,{fromBatch:true,copyAllowed:!entry.duplicateName});box.append(details);
+      }else{const label={pending:'尚未读取',reading:'正在读取……','no-record':'未查到该日期记录',error:'读取失败',changed:'读取后任务有变化',identity:'学生姓名待核对'}[entry.status]||'等待核对';box.append(el('p',label,entry.status==='reading'?'ok':'pending'));if(entry.error)box.append(el('p',entry.error.text,'muted'));}
+      if(!batch.running){const retry=el('button',entry.b.name?'重新读取 '+entry.b.name:'需在原页面登记姓名');retry.disabled=busy||!entry.b.name;retry.onclick=()=>loadOne({b:entry.b,w:batchScope.w},{entry,detail:false});box.append(retry);}
+      $('batchCards').append(box);
+    }
+    if(!shown.length)$('batchCards').append(el('p','没有找到符合条件的学生。','muted'));
+  }
+  $('batchSearch').oninput=renderBatch;
+  async function loadOne(c,{entry=null,detail=true}={}){
+    if(busy||!c)return;clearResult();busy=true;controller=new AbortController();const id=++run,date=$('date').value;
+    const linked=entry||(batch?.entries.find(e=>C.sameStudent(e.b,c.b)));if(linked){linked.result=null;linked.status='reading';linked.error=null;}render();renderBatch();
+    try{const client=C.makeClient(c.w.fetch.bind(c.w),C.ORIGIN,{signal:controller.signal}),result=await C.readStudent({client,b:c.b,date,shouldStop:()=>controller.signal.aborted,onProgress:t=>{if(!closed&&run===id)$('status').textContent=t;}});if(!closed&&run===id){$('status').textContent='✓ 已核对学生姓名、日期和实际完成状态。';if(linked){linked.result=result;linked.status=result.unknown.length?'review':'ok';}if(detail)show(result,{copyAllowed:!linked?.duplicateName});}}
+    catch(e){if(!closed&&run===id){$('result').replaceChildren();$('result').hidden=true;$('status').textContent=controller.signal.aborted?'已停止读取。':C.message(e);if(linked){linked.result=null;linked.status=e.message==='NO_CONFIRMED_PLAN'?'no-record':'error';linked.error={code:e.message,text:$('status').textContent};}if(batch&&/HTTP_40[13]|LOGIN|STUDENT_BINDING_MISMATCH/.test(e.message)){batch.finalVerified=false;batch.error=C.message(e);}}}
+    finally{busy=false;if(!closed){if(linked&&batch)batch.read=batch.entries.filter(e=>!['pending','reading'].includes(e.status)).length;render();renderBatch();}}
+  }
+  $('read').onclick=()=>loadOne(selected);
+  $('readAll').onclick=async()=>{
+    const s=scope();if(busy||!s)return;clearBatch();busy=true;controller=new AbortController();const id=++run,date=$('date').value;batchScope=s;selected=null;$('batchProgress').textContent='正在核对班级完整名单和所有分页……';render();
+    try{const client=C.makeClient(s.w.fetch.bind(s.w),C.ORIGIN,{signal:controller.signal});await C.readBatch({client,anchor:s.anchor,date,signal:controller.signal,onUpdate:value=>{if(closed||run!==id)return;const first=!batch;batch=value;if(first){candidates=batch.entries.filter(e=>e.b.name).map(e=>({b:e.b,w:s.w}));$('source').textContent='已核对完整名单：'+batch.total+' 名学生；可按年级查看全部结果。';render();}renderBatch();}});}
+    catch(e){if(!closed&&run===id){$('batchProgress').textContent=controller.signal.aborted?'已停止读取。':C.message(e);if(batch){batch.running=false;batch.error=$('batchProgress').textContent;batch.finalVerified=false;}}}
+    finally{busy=false;if(!closed){render();renderBatch();}}
   };
+  $('stop').onclick=()=>{controller?.abort();$('stop').disabled=true;$('batchProgress').textContent='正在停止，已读结果暂不复制……';};
   locate();
-  shadow.querySelector('.badge').textContent='手机测试版 3 · 先核对一名学生';
   const mobileStyle=document.createElement('style');mobileStyle.textContent='section{width:100%;overflow-x:hidden}.wrap{min-width:0}input[type=date]{display:block;-webkit-appearance:none;appearance:none;min-width:0;max-width:100%;width:100%;min-height:48px;text-align:left}';shadow.append(mobileStyle);
 })();
