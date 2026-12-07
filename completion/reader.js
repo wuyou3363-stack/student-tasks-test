@@ -82,11 +82,14 @@
       const rawModule=text(g.ModuleName)||text(m.ItemName),version=text(g.VersionName);
       const module=rawModule==='单词'&&/词组|固定搭配/.test(version)?'词组':rawModule;
       const unit=text(i.UnitTitle),type=text(i.StudyTypeName),labelIssues=[];
-      if(!module)labelIssues.push('任务项目');if(!unit)labelIssues.push('单元名称');if(!type)labelIssues.push('学习类型');
+      // Verified native listening post-test: it has a score target and no unit.
+      // Keep the raw empty UnitTitle; the test name comes from StudyTypeName.
+      const postTest=module==='专项训练'&&text(g.BookName)==='听力选择'&&Number(g.ModuleId)===10&&Number(i.ItemType)===13&&Number(i.ItemTypeId)===5&&type==='学后测试';
+      if(!module)labelIssues.push('任务项目');if(!unit&&!postTest)labelIssues.push('单元名称');if(!type)labelIssues.push('学习类型');
       check(i.Target!=null&&i.Target!==''&&Number.isFinite(Number(i.Target))&&Number(i.Target)>0,'TASK_TARGET_UNKNOWN');
       const scalar=v=>v==null?null:typeof v==='string'?v.slice(0,240):['number','boolean'].includes(typeof v)?v:'['+typeof v+']';
       const rawLabels={ModuleName:scalar(g.ModuleName),ModuleItemName:scalar(m.ItemName),BookName:scalar(g.BookName),VersionName:scalar(g.VersionName),GroupStudyTypeName:scalar(g.StudyTypeName),DataItemName:scalar(d.ItemName),UnitTitle:scalar(i.UnitTitle),StudyTypeName:scalar(i.StudyTypeName),CategoryName:scalar(i.CategoryName),ModuleId:scalar(g.ModuleId),ItemType:scalar(i.ItemType),ItemTypeId:scalar(i.ItemTypeId),ItemName:scalar(i.ItemName),UnitName:scalar(i.UnitName)};
-      out.push({id:String(i.Id),planId:String(plan.Id),module,rawModule,book:text(g.BookName),version,unit,unitId:String(i.UnitId??''),type,category:text(i.CategoryName),target:Number(i.Target),progress:i.Process==null?'未返回':String(i.Process),complete:String(i.IsComplete)==='1',contentId:String(c.ContentId??''),append:Number(a.AppendFlag)>0||!!c.AppendTitle,labelIssues,rawLabels});
+      out.push({id:String(i.Id),planId:String(plan.Id),module,rawModule,book:text(g.BookName),version,unit,unitId:String(i.UnitId??''),type,category:text(i.CategoryName),target:Number(i.Target),progress:i.Process==null?'未返回':String(i.Process),complete:String(i.IsComplete)==='1',contentId:String(c.ContentId??''),append:Number(a.AppendFlag)>0||!!c.AppendTitle,postTest,labelIssues,rawLabels});
     }
     check(out.length,'DETAIL_EMPTY');check(new Set(out.map(x=>x.id)).size===out.length,'DUPLICATE_TASK');
     const completed=out.filter(x=>x.complete).length;
@@ -103,7 +106,7 @@
     const grade=+(name.match(/^([1-9])[.．]/)?.[1]||0),units=new Map(),extras=new Map();
     function extra(t,label,unit){const suffix=label==='课文跟读'&&shortBook(t.book)!==main&&grade!==6?'（'+shortBook(t.book)+'）':'';const k=label+suffix;if(!extras.has(k))extras.set(k,{label,suffix,unit,keys:new Set(),sum:0});return extras.get(k);}
     for(const t of tasks){
-      const articleKey=JSON.stringify([t.book,t.version,t.unitId,t.unit]),challenge=/闯关/.test(t.category+' '+t.type);
+      const articleKey=t.postTest?JSON.stringify(['listening-post-test',t.id]):JSON.stringify([t.book,t.version,t.unitId,t.unit]),challenge=/闯关/.test(t.category+' '+t.type);
       if(['单词','词组','句子'].includes(t.module)&&/^(跟读|记忆|翻译|听力|听写)$/.test(t.type)){
         const u=t.unit.replace(/^Unit\s*(\d+)/i,'U$1'),suffix=shortBook(t.book)!==main&&!(grade===6&&t.module==='句子')?' · '+shortBook(t.book):'',k=JSON.stringify([t.module,t.book,t.version,u]);
         if(!units.has(k))units.set(k,{unit:u+suffix,module:t.module,items:[]});
@@ -127,7 +130,7 @@
   }
   function diagnostics(result){
     const unknown=new Set(result.unknown);
-    return {type:'顺势完成情况字段核对',version:'2026-12-07-test2',student:result.name,date:result.date,completed:result.completed,total:result.total,queriedAt:result.finishedAt,
+    return {type:'顺势完成情况字段核对',version:'2026-12-07-test3',student:result.name,date:result.date,completed:result.completed,total:result.total,queriedAt:result.finishedAt,
       problems:result.tasks.flatMap((t,n)=>unknown.has(t.id)?[{row:n+1,status:t.complete?'已完成':'未完成',missing:t.labelIssues?.length?t.labelIssues:['打卡分类待核对'],module:t.module||null,book:t.book||null,version:t.version||null,unit:t.unit||null,studyType:t.type||null,category:t.category||null,target:t.target,progress:t.progress,fields:t.rawLabels||null}]:[])};
   }
   async function readStudent({client,b,date,onProgress=()=>{}}){
@@ -173,7 +176,7 @@
   const $=id=>shadow.getElementById(id);let candidates=[],selected=null,busy=false,closed=false,run=0;
   const today=new Date();$('date').value=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-');
   function close(){closed=true;run++;host.remove();if(oldViewport){if(oldContent===null)viewport.removeAttribute('content');else viewport.setAttribute('content',oldContent);}else viewport.remove();document.documentElement.style.overflow=oldOverflow;delete globalThis[KEY];}
-  globalThis[KEY]={host,version:'2026-12-07-test2',focus:()=>shadow.querySelector('section').scrollTo(0,0)};$('close').onclick=close;
+  globalThis[KEY]={host,version:'2026-12-07-test3',focus:()=>shadow.querySelector('section').scrollTo(0,0)};$('close').onclick=close;
   function windows(){const out=[],seen=new Set();function visit(w,depth){try{if(depth>4||seen.has(w)||w.location.origin!==C.ORIGIN)return;seen.add(w);out.push(w);for(let n=0;n<w.frames.length;n++)visit(w.frames[n],depth+1);}catch{}}visit(window,0);return out;}
   function locate(){
     const found=new Map(),conflicts=new Set();
@@ -217,7 +220,7 @@
     for(const complete of [true,false]){
       const rows=result.tasks.filter(t=>t.complete===complete),box=el('div',null,'card'),details=el('details'),summary=el('summary',(complete?'已完成':'未完成')+'明细 · '+rows.length+' 项');details.open=true;details.append(summary);
       if(!rows.length)details.append(el('p','无','muted'));
-      for(const t of rows){const row=el('div',null,'row');row.append(el('b',(t.module||'项目名称未返回')+' · '+(t.unit||'单元名称未返回')),el('div',[t.type||'学习类型未返回',t.category].filter(Boolean).join(' · ')),el('div',t.book+(t.version?' · '+t.version:''),'raw'),el('div','原始进度 / 目标：'+t.progress+' / '+t.target+'（阅读、课文、闯关等目标可能是分数）','raw'),el('div',complete?'已完成':'未完成',complete?'ok':'pending'));if(t.labelIssues?.length)row.append(el('div','缺少：'+t.labelIssues.join('、'),'pending'));if(t.append)row.append(el('div','系统标记：追加任务','raw'));details.append(row);}
+      for(const t of rows){const row=el('div',null,'row');row.append(el('b',(t.module||'项目名称未返回')+' · '+(t.unit||(t.postTest?t.type:'单元名称未返回'))),el('div',[t.type||'学习类型未返回',t.category].filter(Boolean).join(' · ')),el('div',t.book+(t.version?' · '+t.version:''),'raw'),el('div',t.postTest?'当前得分 / 目标分数：'+t.progress+' / '+t.target+' 分':'原始进度 / 目标：'+t.progress+' / '+t.target+'（阅读、课文、闯关等目标可能是分数）','raw'),el('div',complete?'已完成':'未完成',complete?'ok':'pending'));if(t.postTest)row.append(el('div','学后测试不按单元划分','raw'));if(t.labelIssues?.length)row.append(el('div','缺少：'+t.labelIssues.join('、'),'pending'));if(t.append)row.append(el('div','系统标记：追加任务','raw'));details.append(row);}
       box.append(details);root.append(box);
     }
     card.scrollIntoView({block:'start'});
@@ -229,6 +232,6 @@
     finally{busy=false;if(!closed)render();}
   };
   locate();
-  shadow.querySelector('.badge').textContent='手机测试版 2 · 先核对一名学生';
+  shadow.querySelector('.badge').textContent='手机测试版 3 · 先核对一名学生';
   const mobileStyle=document.createElement('style');mobileStyle.textContent='section{width:100%;overflow-x:hidden}.wrap{min-width:0}input[type=date]{display:block;-webkit-appearance:none;appearance:none;min-width:0;max-width:100%;width:100%;min-height:48px;text-align:left}';shadow.append(mobileStyle);
 })();
