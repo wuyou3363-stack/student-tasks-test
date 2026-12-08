@@ -66,7 +66,7 @@
     async function detail(b,p){const r=await request('GetDayPlanById',{UserId:b.userId,PlanId:String(p.Id)});check(r.state==='success'&&Array.isArray(r.data?.PlanList),'DETAIL_UNKNOWN');return r.data;}
     return {request,plans,history,detail,roster};
   }
-  function selectPlans(row,history,date,b){
+  function selectPlans(row,history,date,b,{allowCompletionConflict=false}={}){
     const selected=new Map(),sources=new Map();
     const counts=p=>({completed:p.completed,total:p.total});
     const add=(p,source)=>{
@@ -77,6 +77,14 @@
       const q={Id:String(p.Id),date,completed:p.CompleteCount??null,total:p.TotalCount??p.TotalPlanCount??null};
       const old=selected.get(q.Id);
       if(old)for(const k of ['completed','total'])if(old[k]!=null&&q[k]!=null&&String(old[k])!==String(q[k])){
+        const integer=v=>['number','string'].includes(typeof v)&&String(v).trim()!==''&&Number.isSafeInteger(Number(v))&&Number(v)>=0;
+        // Reported history counters can overcount completed tasks (including
+        // completed > total). Only the completed counter may be reconciled,
+        // and only with a full class-list counter for the exact same plan.
+        // Extraction and the final reread must still match that class counter.
+        if(allowCompletionConflict&&k==='completed'&&sources.get(q.Id)==='student-history'&&source==='class-list'&&integer(old.completed)&&integer(q.completed)&&integer(old.total)&&integer(q.total)&&Number(old.total)===Number(q.total)&&Number(q.total)>0&&Number(q.completed)<=Number(q.total)){
+          q.completionConflict={historyCompleted:Number(old.completed),classCompleted:Number(q.completed),total:Number(q.total)};continue;
+        }
         const e=summaryError({comparison:'summary-sources',field:k,sources:[{source:sources.get(q.Id),...counts(old)},{source,...counts(q)}]});
         Object.defineProperty(e,'summaryPlan',{value:{Id:q.Id,date}});throw e;
       }
@@ -148,7 +156,7 @@
   }
   function diagnostics(result){
     const unknown=new Set(result.unknown);
-    return {type:'顺势完成情况字段核对',version:'2026-12-08-photo12',student:result.name,date:result.date,completed:result.completed,total:result.total,queriedAt:result.finishedAt,
+    return {type:'顺势完成情况字段核对',version:'2026-12-08-photo13',student:result.name,date:result.date,completed:result.completed,total:result.total,queriedAt:result.finishedAt,
       problems:result.tasks.flatMap((t,n)=>unknown.has(t.id)?[{row:n+1,status:t.complete?'已完成':'未完成',missing:t.labelIssues?.length?t.labelIssues:['打卡分类待核对'],module:t.module||null,book:t.book||null,version:t.version||null,unit:t.unit||null,studyType:t.type||null,category:t.category||null,target:t.target,progress:t.progress,fields:t.rawLabels||null}]:[])};
   }
   function summaryError(info){
@@ -183,19 +191,35 @@
     const beforeRows=preparedRow?[preparedRow]:await call(()=>client.plans(b)),row=beforeRows.find(x=>String(x.UserId)===b.userId);
     check(row&&sameStudent(binding(row),b),'STUDENT_BINDING_MISMATCH');
     const beforeHistory=await call(()=>client.history(b));let plans;
-    try{plans=selectPlans(row,beforeHistory,date,b);}catch(e){if(e.message==='SUMMARY_DISAGREES')await inspectSummary({error:e,client,b,date,call,onProgress});throw e;}
+    try{plans=selectPlans(row,beforeHistory,date,b,{allowCompletionConflict:true});}catch(e){if(e.message==='SUMMARY_DISAGREES')await inspectSummary({error:e,client,b,date,call,onProgress});throw e;}
     check(plans.length,'NO_CONFIRMED_PLAN');check(plans.length<=12,'TOO_MANY_PLANS');
-    let tasks=[];const originals=[];
-    for(let n=0;n<plans.length;n++){onProgress('正在读取任务明细 '+(n+1)+' / '+plans.length+'……');const detail=await call(()=>client.detail(b,plans[n]));originals.push(stable(detail));tasks.push(...extract(detail,b,plans[n]));}
+    let tasks=[];const originals=[],details=[];
+    const identities=ps=>stable(ps.map(p=>({Id:p.Id,date:p.date})));
+    for(let n=0;n<plans.length;n++){
+      onProgress('正在读取任务明细 '+(n+1)+' / '+plans.length+'……');const detail=await call(()=>client.detail(b,plans[n]));originals.push(stable(detail));details.push(detail);
+      try{tasks.push(...extract(detail,b,plans[n]));}
+      catch(e){
+        if(e.message!=='SUMMARY_DISAGREES'||e.summaryCheck?.field!=='completed'||plans[n].completionConflict)throw e;
+        // Batch list counters were deliberately omitted because they were read
+        // earlier. Fetch a fresh, class-scoped list only on this discrepancy.
+        const freshRows=await call(()=>client.plans(b)),fresh=freshRows.find(x=>String(x.UserId)===b.userId);
+        check(fresh&&sameStudent(binding(fresh),b),'STUDENT_BINDING_MISMATCH');
+        const reconciled=selectPlans(fresh,beforeHistory,date,b,{allowCompletionConflict:true});
+        check(identities(plans)===identities(reconciled),'SNAPSHOT_CHANGED');
+        check(reconciled[n].completionConflict,'SUMMARY_DISAGREES');
+        plans=reconciled;tasks=details.flatMap((d,index)=>extract(d,b,plans[index]));
+      }
+    }
     check(new Set(tasks.map(x=>x.id)).size===tasks.length,'DUPLICATE_TASK');
     onProgress('正在再次核对，检查读取期间有无变动……');
     for(let n=0;n<plans.length;n++)check(stable(await call(()=>client.detail(b,plans[n])))===originals[n],'SNAPSHOT_CHANGED');
-    const afterHistory=await call(()=>client.history(b)),afterRows=preparedRow?[preparedRow]:await call(()=>client.plans(b)),afterRow=afterRows.find(x=>String(x.UserId)===b.userId);
+    const summaryReconciled=plans.some(p=>p.completionConflict);
+    const afterHistory=await call(()=>client.history(b)),afterRows=preparedRow&&!summaryReconciled?[preparedRow]:await call(()=>client.plans(b)),afterRow=afterRows.find(x=>String(x.UserId)===b.userId);
     check(afterRow&&sameStudent(binding(afterRow),b),'STUDENT_BINDING_MISMATCH');
-    check(stable(plans)===stable(selectPlans(afterRow,afterHistory,date,b)),'SNAPSHOT_CHANGED');
+    check(stable(plans)===stable(selectPlans(afterRow,afterHistory,date,b,{allowCompletionConflict:true})),'SNAPSHOT_CHANGED');
     const formatted=format(b.name,tasks);
     const planSummaries=plans.map(p=>{const rows=tasks.filter(t=>t.planId===p.Id);return {Id:p.Id,completed:rows.filter(t=>t.complete).length,total:rows.length};});
-    return {name:b.name,date,startedAt,finishedAt:new Date().toISOString(),tasks,completed:tasks.filter(t=>t.complete).length,total:tasks.length,planCount:plans.length,planSummaries,...formatted};
+    return {name:b.name,date,startedAt,finishedAt:new Date().toISOString(),tasks,completed:tasks.filter(t=>t.complete).length,total:tasks.length,planCount:plans.length,planSummaries,summaryReconciled,...formatted};
   }
   function gradeOf(name){
     const text=String(name||'').trim(),n=text.match(/(?:^|[^\d])([1-9])\s*[.．年]/);if(n)return Number(n[1]);
@@ -496,7 +520,7 @@
   shadow.innerHTML=`<style>
   :host{all:initial}*{box-sizing:border-box}section{font:16px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;color:#203c31;background:#f3f7f4;height:100vh;height:100dvh;overflow:auto;-webkit-overflow-scrolling:touch;padding:0 14px calc(24px + env(safe-area-inset-bottom));text-align:left;letter-spacing:normal}header{position:sticky;top:0;z-index:2;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 0;background:#f3f7f4}h1{font-size:21px;margin:0}h2{font-size:20px;margin:0 0 10px}h3{font-size:17px;margin:0 0 8px}.badge{font-size:12px;color:#177f55}button,input,select,textarea{font:inherit}button{border:1px solid #bfd9c9;background:#fff;color:#17774e;padding:11px 14px;border-radius:12px;cursor:pointer;min-height:44px}button.primary{color:white;background:#168250;border-color:#168250;width:100%;font-weight:650}button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus,select:focus,textarea:focus{outline:2px solid #389b70;outline-offset:2px}.card{background:#fff;border:1px solid #deebe3;border-radius:18px;padding:18px;margin:0 0 14px;min-width:0}p{margin:8px 0}.muted{font-size:14px;color:#61766c}.note{background:#edf6ef;border-radius:12px;padding:12px;color:#36644e;white-space:pre-wrap}.error{background:#fff1e7;color:#824612}label{display:block;margin:12px 0 5px;font-weight:600}input,select,textarea{color:#203c31;background:white;width:100%;min-width:0;border:1px solid #bfd7c7;border-radius:10px;padding:12px}textarea{min-height:240px;line-height:1.65;resize:vertical}#status{white-space:pre-wrap;margin-top:12px;overflow-wrap:anywhere}.student{width:100%;text-align:left;margin-top:8px;display:block}.student[aria-pressed=true]{border-color:#168250;background:#eaf6ee}.row{padding:12px 0;border-top:1px solid #e7eee9;overflow-wrap:anywhere}.row b{font-size:16px}.raw{font-size:13px;color:#63756b}.ok{color:#138451}.pending{color:#9b6525}.summary{font-size:25px;font-weight:750;color:#157b50}details summary{cursor:pointer;padding:8px 0;font-weight:650}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}.actions button{flex:1;min-width:125px}[hidden]{display:none!important}.done{background:#ecf7ef}.stamp{font-size:13px;color:#647a6e;overflow-wrap:anywhere}.wrap{max-width:700px;margin:auto}
   .chips{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.chips button{padding:8px 13px;border-radius:24px}.chips button[aria-pressed=true]{background:#168250;color:#fff}.smallhead{display:flex;justify-content:space-between;align-items:center;gap:10px}.grade{font-size:13px;color:#157d51;background:#eaf5ee;padding:4px 9px;border-radius:8px;white-space:nowrap}.name{font-size:20px;font-weight:750}.batchcard{margin:12px 0;padding:16px;background:#fff;border:1px solid #d9e8df;border-radius:16px;overflow-wrap:anywhere}.batchcard p{margin:6px 0}.batchcard textarea{min-height:200px}progress{width:100%;height:12px;accent-color:#168250;margin-top:12px}.stopping{color:#9b6525}.resulttop{scroll-margin-top:100px}.secondary{width:100%;margin-top:10px}#batchSummary,#batchProgress{white-space:pre-wrap}#singleFold{margin-top:18px;border-top:1px solid #e6eee8;padding-top:10px}
-  </style><section role="dialog" aria-modal="true" aria-label="手机完成情况查询"><div class="wrap"><header><div><h1>完成情况查询</h1><span class="badge">拍照查询版 12 · 支持完整班级名单搜索</span></div><button id="close">返回原页</button></header>
+  </style><section role="dialog" aria-modal="true" aria-label="手机完成情况查询"><div class="wrap"><header><div><h1>完成情况查询</h1><span class="badge">拍照查询版 13 · 支持完整班级名单搜索</span></div><button id="close">返回原页</button></header>
   <div class="card"><p>选择“全部班级”一次读取所有班级的学生，再按年级查找；也可以只读一个班。打卡文字只包含实际已完成的任务。</p><p class="muted">结果保留在当前页面。每位学生都标明所属班级和核对时间；查看的是所选日期任务在查询时的完成状态。</p></div>
   <div class="card"><h2>① 选择班级和日期</h2><p id="source" class="muted"></p><label for="scope">顺势班级</label><select id="scope" aria-label="顺势班级"></select><label for="date">任务日期</label><input id="date" type="date"><p class="muted">读取全部名单，不受原表格分页或姓名搜索限制。读取期间请保持当前页面打开。</p><button id="readAll" class="primary" disabled>读取全部学生的完成情况</button><button id="stop" class="secondary" hidden>停止读取</button><progress id="progress" hidden max="1" value="0" aria-label="读取进度"></progress><p id="batchProgress" role="status" aria-live="polite"></p>
   <details id="singleFold"><summary>只查一名学生</summary><label for="search">查找学生</label><input id="search" placeholder="输入姓名" autocomplete="off"><p id="nameStatus" class="muted" role="status"></p><div id="students"></div><div class="actions"><button id="refreshNames">刷新完整名单</button><button id="reload">重新识别原页面班级</button></div><p id="selected" class="note"></p><button id="read" class="primary" disabled>读取这名学生的完成情况</button><div id="status" role="status" aria-live="polite"></div><button id="copyFailure" hidden>复制读取错误</button><textarea id="failureText" aria-label="读取错误信息" readonly hidden></textarea></details></div>
@@ -507,7 +531,7 @@
   const $=id=>shadow.getElementById(id);let candidates=[],scopes=[],selected=null,busy=false,publishing=false,closed=false,run=0,controller=null,batch=null,batchScope=null,grade='all',previewURL=null;let nameLoading=false,namesReady=false,nameRun=0,nameController=null,nameLookupKey='',nameMessage='';const nameCache=new Map();
   const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()),part=k=>parts.find(p=>p.type===k).value;$('date').value=part('year')+'-'+part('month')+'-'+part('day');
   function close(){closed=true;run++;controller?.abort();cancelNameLookup();$('publishToken').value='';if(previewURL)URL.revokeObjectURL(previewURL);host.remove();if(oldViewport){if(oldContent===null)viewport.removeAttribute('content');else viewport.setAttribute('content',oldContent);}else viewport.remove();document.documentElement.style.overflow=oldOverflow;delete globalThis[KEY];if(globalThis[LEGACY]===legacyGuard)delete globalThis[LEGACY];}
-  globalThis[KEY]={host,version:'2026-12-08-photo12',focus:()=>shadow.querySelector('section').scrollTo(0,0)};$('close').onclick=close;if(!globalThis[LEGACY])globalThis[LEGACY]=legacyGuard;
+  globalThis[KEY]={host,version:'2026-12-08-photo13',focus:()=>shadow.querySelector('section').scrollTo(0,0)};$('close').onclick=close;if(!globalThis[LEGACY])globalThis[LEGACY]=legacyGuard;
   function windows(){const out=[],seen=new Set();function visit(w,depth){try{if(depth>4||seen.has(w)||w.location.origin!==C.ORIGIN)return;seen.add(w);out.push(w);for(let n=0;n<w.frames.length;n++)visit(w.frames[n],depth+1);}catch{}}visit(window,0);return out;}
   function locate(){
     cancelNameLookup();nameCache.clear();
@@ -565,6 +589,7 @@
   function show(result,{fromBatch=false,copyAllowed=true}={}){
     const root=$('result');root.replaceChildren();root.hidden=false;
     const card=el('div',null,'card');card.style.scrollMarginTop='100px';if(fromBatch){const back=el('button','收起学生明细');back.onclick=()=>{$('result').hidden=true;$('result').replaceChildren();$('batchResult').scrollIntoView({block:'start'});};card.append(back);}card.append(el('h2',result.name),el('p','任务日期：'+result.date),el('p','已完成 '+result.completed+' / '+result.total+' 项','summary'),el('p','核对时间：'+new Date(result.finishedAt).toLocaleString('zh-CN',{hour12:false})+' · '+result.planCount+' 份任务记录','stamp'));
+    if(result.summaryReconciled)card.append(el('p','历史汇总计数异常，已按两次一致的任务明细及最新班级列表核对完成数量。','note'));
     if(result.unknown.length){
       card.append(el('p','已读到 '+result.total+' 项任务，其中 '+result.unknown.length+' 项名称或分类需要核对。完成数量照常显示，打卡文字暂未生成。','note error'));
       const problem=el('details'),summary=el('summary','查看需要核对的 '+result.unknown.length+' 项任务');problem.open=true;problem.append(summary);
@@ -603,6 +628,7 @@
     for(const entry of shown){
       const box=el('article',null,'batchcard');box.dataset.student=entry.b.userId;box.dataset.classKey=entry.classKey;const head=el('div',null,'smallhead');head.append(el('span',entry.displayName,'name'),el('span',entry.grade?entry.grade+'年级':'未标年级','grade'));box.append(head);if(entry.classLabel)box.append(el('p',entry.classLabel,'muted'));
       if(entry.result){const r=entry.result;box.append(el('p','已完成 '+r.completed+' / '+r.total+' 项','ok'),el('p','核对时间：'+new Date(r.finishedAt).toLocaleTimeString('zh-CN',{hour12:false}),'stamp'));
+        if(r.summaryReconciled)box.append(el('p','已按实际任务明细核对完成数量','muted'));
         if(entry.duplicateName)box.append(el('p','本次名单中有同名或重复账号记录，请先在原页面核对学生身份。','note error'));
         if(r.unknown.length)box.append(el('p','有 '+r.unknown.length+' 项任务名称或分类待核对，请查看明细。','pending'));
         else if(!r.completed)box.append(el('p','暂无已完成任务','muted'));
@@ -639,7 +665,7 @@
     if(busy||nameLoading||!c||c.ambiguous)return;clearResult();busy=true;controller=new AbortController();const id=++run,date=$('date').value;let phase='核对姓名和日期';
     const linked=entry||(batch?.entries.find(e=>C.sameStudent(e.b,c.b)));if(linked){linked.result=null;linked.status='reading';linked.error=null;$('publishStatus').textContent='学生结果正在重新读取；需要再次发布，老师网站才会更新。';}render();renderBatch();
     try{const client=C.makeClient(c.w.fetch.bind(c.w),C.ORIGIN,{signal:controller.signal}),result=await C.readStudent({client,b:c.b,date,shouldStop:()=>controller.signal.aborted,onProgress:t=>{phase=t;if(!closed&&run===id)$('status').textContent=t;}});if(!closed&&run===id){$('status').textContent='✓ 已核对学生姓名、日期和实际完成状态。';if(linked){linked.result=result;linked.status=result.unknown.length?'review':'ok';}if(detail)show(result,{copyAllowed:!linked?.duplicateName});}}
-    catch(e){if(!closed&&run===id){$('result').replaceChildren();$('result').hidden=true;$('status').textContent=controller.signal.aborted?'已停止读取。':C.message(e);if(!controller.signal.aborted){$('failureText').value=JSON.stringify({type:'顺势读取错误',version:'2026-12-08-photo12',student:c.b.name,date,stage:phase,errorCode:String(e.message||e),errorName:String(e.name||'Error'),message:C.message(e),...(e.summaryCheck?{summaryCheck:e.summaryCheck}:{})},null,2);$('copyFailure').hidden=false;$('copyFailure').onclick=()=>{$('failureText').hidden=false;copy($('failureText').value,$('copyFailure'),$('failureText'));};}if(linked){linked.result=null;linked.status=e.message==='NO_CONFIRMED_PLAN'?'no-record':'error';linked.error={code:e.message,text:$('status').textContent};}if(batch&&/HTTP_40[13]|LOGIN|STUDENT_BINDING_MISMATCH/.test(e.message)){batch.finalVerified=false;batch.error=C.message(e);}}}
+    catch(e){if(!closed&&run===id){$('result').replaceChildren();$('result').hidden=true;$('status').textContent=controller.signal.aborted?'已停止读取。':C.message(e);if(!controller.signal.aborted){$('failureText').value=JSON.stringify({type:'顺势读取错误',version:'2026-12-08-photo13',student:c.b.name,date,stage:phase,errorCode:String(e.message||e),errorName:String(e.name||'Error'),message:C.message(e),...(e.summaryCheck?{summaryCheck:e.summaryCheck}:{})},null,2);$('copyFailure').hidden=false;$('copyFailure').onclick=()=>{$('failureText').hidden=false;copy($('failureText').value,$('copyFailure'),$('failureText'));};}if(linked){linked.result=null;linked.status=e.message==='NO_CONFIRMED_PLAN'?'no-record':'error';linked.error={code:e.message,text:$('status').textContent};}if(batch&&/HTTP_40[13]|LOGIN|STUDENT_BINDING_MISMATCH/.test(e.message)){batch.finalVerified=false;batch.error=C.message(e);}}}
     finally{busy=false;if(!closed){if(linked&&batch)batch.read=batch.entries.filter(e=>!['pending','reading'].includes(e.status)).length;render();renderBatch();}}
   }
   $('read').onclick=()=>loadOne(selected);
