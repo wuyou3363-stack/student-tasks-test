@@ -167,7 +167,7 @@
     if(unknown.length)return {text:'',unknown};
     let text=name+'\n今日学习'+(main||'相关教材');
     for(const g of units.values())text+='\n'+g.unit+'\n'+g.items.sort((a,b)=>a.order-b.order).map(x=>x.text).join('\n');
-    if(phonics.size)text+='\n完成自然拼读'+(phonics.size===1?'一个':phonics.size+'个');
+    if(phonics.size)text+='\n完成自然拼读'+phonics.size+'个';
     for(const x of extras.values()){
       if(x.byUnit){
         const number=u=>u?Number(u.slice(1)):Infinity;

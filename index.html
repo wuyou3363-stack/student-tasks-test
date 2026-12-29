@@ -66,7 +66,7 @@ function taskSummaryView(p){
  }).filter(Boolean);
  const lines=grammarCount?['完成语法智能学练'+grammarCount+'个']:[];
  for(const [label,articles] of passages)lines.push('完成'+label+articles.size+'篇');
- if(phonicsCount)lines.push('完成自然拼读'+(phonicsCount===1?'一个':phonicsCount+'个'));
+ if(phonicsCount)lines.push('完成自然拼读'+phonicsCount+'个');
  return {units,lines};
 }
 
