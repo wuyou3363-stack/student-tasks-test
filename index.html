@@ -40,11 +40,16 @@ function mainBooksFromRows(rows){
 
 
 function taskSummaryView(p){
- let grammarCount=0;
+ let grammarCount=0,phonicsCount=p.phonics||0;
  const articleTypes=new Set(['选词填空','完形填空','选句填空','听力选择']);
  const passages=new Map();
  const units=(p.units||[]).map(g=>{
   const module=String(g.module||'').trim(),book=String(g.book||'').trim(),unit=String(g.unit||'').trim();
+  if(module==='自然拼读'){
+   // Previous snapshots store one item per exercise, with the score inside its label.
+   if(!p.phonics)phonicsCount+=(g.items||[]).length;
+   return null;
+  }
   const label=module==='时文阅读'?'时文阅读':
    module==='专项训练'&&book&&(articleTypes.has(book)||/^第\s*\d+\s*篇/.test(unit))?book:'';
   if(label){
@@ -61,6 +66,7 @@ function taskSummaryView(p){
  }).filter(Boolean);
  const lines=grammarCount?['完成语法智能学练'+grammarCount+'个']:[];
  for(const [label,articles] of passages)lines.push('完成'+label+articles.size+'篇');
+ if(phonicsCount)lines.push('完成自然拼读'+(phonicsCount===1?'一个':phonicsCount+'个'));
  return {units,lines};
 }
 
@@ -121,6 +127,15 @@ function convert(rows,doneOnly=false){const selectedBooks=mainBooksFromRows(rows
   if(!p){p={name,grade:gradeOf(name,book),book,units:[],text:0,practice:0,phonetic:0,reading:0,_reading:new Set(),_groups:new Map(),_extras:new Map()};people.set(personKey,p)}
   if(p.name!==name)throw Error('同一用户ID或账号对应不同姓名：'+p.name+' / '+name+'，已停止生成，请核对 CSV');
   if(!p.grade)p.grade=gradeOf(name,book);if(!p.book&&book)p.book=book;p.book=selectedBooks.get(bookRecordKey(r))||p.book;if(!p.grade)p.grade=gradeOf(p.name,p.book);
+  if(module==='自然拼读'){
+   // Distinct task rows count once, independent of the score target or level.
+   const id=String(r['任务记录ID']||'').trim();
+   if(!p._phonics)p._phonics=new Set();
+   if(id&&p._phonics.has(id))continue;
+   if(id)p._phonics.add(id);
+   p.phonics=(p.phonics||0)+1;
+   continue;
+  }
   const addExtra=kind=>{const key=JSON.stringify([kind,book,version]);let x=p._extras.get(key);if(!x){x={kind,book,version,count:0};p._extras.set(key,x)}x.count++};
   if(/阅读理解/.test([rawModule,unit,type,category,version,book].join(' '))){const key=JSON.stringify([book,version,unit||type||category]);if(!p._reading.has(key)){p._reading.add(key);addExtra('reading')}continue}
   if(module==='同步课文'&&!/阅读理解|听力|听写/.test(type)){const title=unit.normalize('NFKC').trim();
@@ -147,7 +162,7 @@ function convert(rows,doneOnly=false){const selectedBooks=mainBooksFromRows(rows
   group._items.add(title);
  }
  return [...people.values()].map(p=>{p.units=[...p._groups.values()].map(g=>({unit:g.unit,book:g.book,version:g.version,module:g.module,items:[...g._items]}));p.reading=p._reading.size;p.extras=[...p._extras.values()].flatMap(x=>x.kind!=='text'?[x]:
-  [...x.byUnit].sort(([a],[b])=>(a||Infinity)-(b||Infinity)).map(([n,count])=>({kind:x.kind,book:x.book,version:x.version,readUnit:n?'U'+n:'',count})));delete p._reading;delete p._groups;delete p._extras;return p}).sort((a,b)=>a.grade-b.grade||a.name.localeCompare(b.name,'zh-CN'));
+  [...x.byUnit].sort(([a],[b])=>(a||Infinity)-(b||Infinity)).map(([n,count])=>({kind:x.kind,book:x.book,version:x.version,readUnit:n?'U'+n:'',count})));delete p._reading;delete p._groups;delete p._extras;delete p._phonics;return p}).sort((a,b)=>a.grade-b.grade||a.name.localeCompare(b.name,'zh-CN'));
 }
 function extraLines(p){return taskSummaryView(p).lines.concat(baseExtraLines(p))}
 function baseExtraLines(p){
