@@ -110,12 +110,21 @@
     return out;
   }
   function shortBook(s){return String(s).replace(/[（(]\s*(?:19|20)\d{2}\s*[）)]/g,'').trim();}
+  function readingUnit(title){
+    const s=String(title||'').normalize('NFKC').trim();
+    const m=s.match(/^(?:Unit|U)\s*0*([1-9]\d*)(?![\da-z])/i)||s.match(/^第\s*0*([1-9]\d*)\s*单元/);
+    return m?'U'+m[1]:'';
+  }
+  function isTextReading(t){
+    return (t.module==='同步课文'&&/跟读/.test(t.type))||
+      (t.module==='智能篇章'&&(t.type==='智能篇章跟读'||t.type==='同步课文跟读'));
+  }
   function format(name,all){
     const tasks=all.filter(x=>x.complete),unknown=all.filter(x=>x.labelIssues?.length).map(x=>x.id);
     if(unknown.length||!tasks.length)return {text:'',unknown};
     const rank={单词:0,词组:1,句子:2},books=new Map();
     for(const t of all){if(rank[t.module]===undefined||!t.book)continue;const label=shortBook(t.book);let x=books.get(label);if(!x){x={label,rank:rank[t.module],n:0};books.set(label,x);}x.rank=Math.min(x.rank,rank[t.module]);x.n++;}
-    const main=[...books.values()].sort((a,b)=>a.rank-b.rank||b.n-a.n||a.label.localeCompare(b.label,'zh-CN'))[0]?.label||'';
+    const main=[...books.values()].sort((a,b)=>a.rank-b.rank||b.n-a.n||a.label.localeCompare(b.label,'zh-CN'))[0]?.label||shortBook(all.find(t=>isTextReading(t)&&t.book)?.book||'');
     const grade=+(name.match(/^([1-9])[.．]/)?.[1]||0),units=new Map(),extras=new Map();
     function extra(t,label,unit){const suffix=label==='课文跟读'&&shortBook(t.book)!==main&&grade!==6?'（'+shortBook(t.book)+'）':'';const k=label+suffix;if(!extras.has(k))extras.set(k,{label,suffix,unit,keys:new Set(),sum:0});return extras.get(k);}
     // Count verified exercise records across plans, never the target score.
@@ -127,7 +136,12 @@
         const u=t.unit.replace(/^Unit\s*(\d+)/i,'U$1'),suffix=shortBook(t.book)!==main&&!(grade===6&&t.module==='句子')?' · '+shortBook(t.book):'',k=JSON.stringify([t.module,t.book,t.version,u]);
         if(!units.has(k))units.set(k,{unit:u+suffix,module:t.module,items:[]});
         const text=challenge?'完成'+t.module+t.type+'闯关':t.module+t.type+t.target+'个';units.get(k).items.push({text,order:/跟读/.test(t.type)?0:challenge?2:1});
-      }else if(t.module==='同步课文'&&/跟读/.test(t.type))extra(t,'课文跟读','篇').keys.add(articleKey);
+      }else if(isTextReading(t)){
+        const group=extra(t,'课文跟读','篇'),u=readingUnit(t.unit);
+        if(!group.byUnit)group.byUnit=new Map();
+        if(!group.byUnit.has(u))group.byUnit.set(u,new Set());
+        group.byUnit.get(u).add(articleKey);
+      }
       else if(t.module==='课文背诵'||/课文背诵/.test(t.type))extra(t,'课文背诵','篇').keys.add(articleKey);
       else if(t.module==='智能阅读')extra(t,'智能阅读','篇').keys.add(articleKey);
       else if(t.module==='时文阅读')extra(t,'时文阅读','篇').keys.add(articleKey);
@@ -142,12 +156,19 @@
     let text=name+'\n今日学习'+(main||'相关教材');
     for(const g of units.values())text+='\n'+g.unit+'\n'+g.items.sort((a,b)=>a.order-b.order).map(x=>x.text).join('\n');
     if(phonics.size)text+='\n完成自然拼读'+phonics.size+'个';
-    for(const x of extras.values())text+='\n完成'+x.label+(x.sum+x.keys.size)+x.unit+x.suffix;
+    for(const x of extras.values()){
+      if(x.byUnit){
+        const number=u=>u?Number(u.slice(1)):Infinity;
+        for(const [u,articles] of [...x.byUnit].sort(([a],[b])=>number(a)-number(b))){
+          text+='\n完成'+u+x.label+articles.size+x.unit+x.suffix+(u?'':'（未标单元）');
+        }
+      }else text+='\n完成'+x.label+(x.sum+x.keys.size)+x.unit+x.suffix;
+    }
     return {text:text+'\n继续加油[加油][加油][加油]',unknown};
   }
   function diagnostics(result){
     const unknown=new Set(result.unknown);
-    return {type:'顺势完成情况字段核对',version:'2026-12-29-publish8',student:result.name,date:result.date,completed:result.completed,total:result.total,queriedAt:result.finishedAt,
+    return {type:'顺势完成情况字段核对',version:'2026-12-31-publish9',student:result.name,date:result.date,completed:result.completed,total:result.total,queriedAt:result.finishedAt,
       problems:result.tasks.flatMap((t,n)=>unknown.has(t.id)?[{row:n+1,status:t.complete?'已完成':'未完成',missing:t.labelIssues?.length?t.labelIssues:['打卡分类待核对'],module:t.module||null,book:t.book||null,version:t.version||null,unit:t.unit||null,studyType:t.type||null,category:t.category||null,target:t.target,progress:t.progress,fields:t.rawLabels||null}]:[])};
   }
   async function readStudent({client,b,date,onProgress=()=>{},preparedRow=null,shouldStop=()=>false}){
@@ -320,7 +341,7 @@
           for(const line of lines.slice(2,-1)){body.append(el('div',line,/^U\d/i.test(line)?'unit':'task'));}
           const button=el('button','📋 复制打卡记录','copy'),details=el('details'),summary=el('summary','查看完整打卡文字'),area=el('textarea');area.value=s.text;area.readOnly=true;area.setAttribute('aria-label','打卡文字：'+s.name);details.append(summary,area);
           button.onclick=async()=>{try{await navigator.clipboard.writeText(s.text);button.textContent='✓ 已复制';}catch{details.open=true;area.focus();area.select();area.setSelectionRange(0,area.value.length);let copied=false;try{copied=document.execCommand('copy');}catch{}button.textContent=copied?'✓ 已复制':'已选中文字，请长按复制';}};card.append(button,details);
-        }else card.append(el('p',statusLabels[s.status]||'暂不能复制','note'));
+        }else card.append(el('p',s.status==='review'&&s.completed>0?'任务或身份待核对，请老师核对后重新读取并发布。':statusLabels[s.status]||'暂不能复制','note'));
         $('cards').append(card);
       }
       if(!shown.length)$('cards').append(el('p','没有找到符合条件的学生，请核对姓名、年级或班级。','empty'));
@@ -364,7 +385,7 @@
   shadow.innerHTML=`<style>
   :host{all:initial}*{box-sizing:border-box}section{font:16px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;color:#203c31;background:#f3f7f4;height:100vh;height:100dvh;overflow:auto;-webkit-overflow-scrolling:touch;padding:0 14px calc(24px + env(safe-area-inset-bottom));text-align:left;letter-spacing:normal}header{position:sticky;top:0;z-index:2;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 0;background:#f3f7f4}h1{font-size:21px;margin:0}h2{font-size:20px;margin:0 0 10px}h3{font-size:17px;margin:0 0 8px}.badge{font-size:12px;color:#177f55}button,input,select,textarea{font:inherit}button{border:1px solid #bfd9c9;background:#fff;color:#17774e;padding:11px 14px;border-radius:12px;cursor:pointer;min-height:44px}button.primary{color:white;background:#168250;border-color:#168250;width:100%;font-weight:650}button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus,select:focus,textarea:focus{outline:2px solid #389b70;outline-offset:2px}.card{background:#fff;border:1px solid #deebe3;border-radius:18px;padding:18px;margin:0 0 14px;min-width:0}p{margin:8px 0}.muted{font-size:14px;color:#61766c}.note{background:#edf6ef;border-radius:12px;padding:12px;color:#36644e;white-space:pre-wrap}.error{background:#fff1e7;color:#824612}label{display:block;margin:12px 0 5px;font-weight:600}input,select,textarea{color:#203c31;background:white;width:100%;min-width:0;border:1px solid #bfd7c7;border-radius:10px;padding:12px}textarea{min-height:240px;line-height:1.65;resize:vertical}#status{white-space:pre-wrap;margin-top:12px;overflow-wrap:anywhere}.student{width:100%;text-align:left;margin-top:8px;display:block}.student[aria-pressed=true]{border-color:#168250;background:#eaf6ee}.row{padding:12px 0;border-top:1px solid #e7eee9;overflow-wrap:anywhere}.row b{font-size:16px}.raw{font-size:13px;color:#63756b}.ok{color:#138451}.pending{color:#9b6525}.summary{font-size:25px;font-weight:750;color:#157b50}details summary{cursor:pointer;padding:8px 0;font-weight:650}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px}.actions button{flex:1;min-width:125px}[hidden]{display:none!important}.done{background:#ecf7ef}.stamp{font-size:13px;color:#647a6e;overflow-wrap:anywhere}.wrap{max-width:700px;margin:auto}
   .chips{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}.chips button{padding:8px 13px;border-radius:24px}.chips button[aria-pressed=true]{background:#168250;color:#fff}.smallhead{display:flex;justify-content:space-between;align-items:center;gap:10px}.grade{font-size:13px;color:#157d51;background:#eaf5ee;padding:4px 9px;border-radius:8px;white-space:nowrap}.name{font-size:20px;font-weight:750}.batchcard{margin:12px 0;padding:16px;background:#fff;border:1px solid #d9e8df;border-radius:16px;overflow-wrap:anywhere}.batchcard p{margin:6px 0}.batchcard textarea{min-height:200px}progress{width:100%;height:12px;accent-color:#168250;margin-top:12px}.stopping{color:#9b6525}.resulttop{scroll-margin-top:100px}.secondary{width:100%;margin-top:10px}#batchSummary,#batchProgress{white-space:pre-wrap}#singleFold{margin-top:18px;border-top:1px solid #e6eee8;padding-top:10px}
-  </style><section role="dialog" aria-modal="true" aria-label="手机完成情况查询"><div class="wrap"><header><div><h1>完成情况查询</h1><span class="badge">手机发布版 8 · 全部读取，按年级查看</span></div><button id="close">返回原页</button></header>
+  </style><section role="dialog" aria-modal="true" aria-label="手机完成情况查询"><div class="wrap"><header><div><h1>完成情况查询</h1><span class="badge">手机发布版 9 · 全部读取，按年级查看</span></div><button id="close">返回原页</button></header>
   <div class="card"><p>选择“全部班级”一次读取所有班级的学生，再按年级查找；也可以只读一个班。打卡文字只包含实际已完成的任务。</p><p class="muted">结果保留在当前页面。每位学生都标明所属班级和核对时间；查看的是所选日期任务在查询时的完成状态。</p></div>
   <div class="card"><h2>① 选择班级和日期</h2><p id="source" class="muted"></p><label for="scope">顺势班级</label><select id="scope" aria-label="顺势班级"></select><label for="date">任务日期</label><input id="date" type="date"><p class="muted">读取全部名单，不受原表格分页或姓名搜索限制。读取期间请保持当前页面打开。</p><button id="readAll" class="primary" disabled>读取全部学生的完成情况</button><button id="stop" class="secondary" hidden>停止读取</button><progress id="progress" hidden max="1" value="0" aria-label="读取进度"></progress><p id="batchProgress" role="status" aria-live="polite"></p>
   <details id="singleFold"><summary>只查一名学生／重新识别原表格</summary><label for="search">查找学生</label><input id="search" placeholder="输入姓名" autocomplete="off"><div id="students"></div><button id="reload" style="margin-top:12px">重新识别当前表格</button><p id="selected" class="note"></p><button id="read" class="primary" disabled>读取这名学生的完成情况</button><div id="status" role="status" aria-live="polite"></div></details></div>
@@ -375,7 +396,7 @@
   const $=id=>shadow.getElementById(id);let candidates=[],scopes=[],selected=null,busy=false,publishing=false,closed=false,run=0,controller=null,batch=null,batchScope=null,grade='all',previewURL=null;
   const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()),part=k=>parts.find(p=>p.type===k).value;$('date').value=part('year')+'-'+part('month')+'-'+part('day');
   function close(){closed=true;run++;controller?.abort();$('publishToken').value='';if(previewURL)URL.revokeObjectURL(previewURL);host.remove();if(oldViewport){if(oldContent===null)viewport.removeAttribute('content');else viewport.setAttribute('content',oldContent);}else viewport.remove();document.documentElement.style.overflow=oldOverflow;delete globalThis[KEY];}
-  globalThis[KEY]={host,version:'2026-12-29-publish8',focus:()=>shadow.querySelector('section').scrollTo(0,0)};$('close').onclick=close;
+  globalThis[KEY]={host,version:'2026-12-31-publish9',focus:()=>shadow.querySelector('section').scrollTo(0,0)};$('close').onclick=close;
   function windows(){const out=[],seen=new Set();function visit(w,depth){try{if(depth>4||seen.has(w)||w.location.origin!==C.ORIGIN)return;seen.add(w);out.push(w);for(let n=0;n<w.frames.length;n++)visit(w.frames[n],depth+1);}catch{}}visit(window,0);return out;}
   function locate(){
     const found=new Map(),conflicts=new Set(),frames=windows().filter(w=>w.location.pathname.startsWith('/Plan/DayPlan'));

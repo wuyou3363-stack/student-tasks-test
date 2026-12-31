@@ -138,7 +138,8 @@ function convert(rows,doneOnly=false){const selectedBooks=mainBooksFromRows(rows
   }
   const addExtra=kind=>{const key=JSON.stringify([kind,book,version]);let x=p._extras.get(key);if(!x){x={kind,book,version,count:0};p._extras.set(key,x)}x.count++};
   if(/阅读理解/.test([rawModule,unit,type,category,version,book].join(' '))){const key=JSON.stringify([book,version,unit||type||category]);if(!p._reading.has(key)){p._reading.add(key);addExtra('reading')}continue}
-  if(module==='同步课文'&&!/阅读理解|听力|听写/.test(type)){const title=unit.normalize('NFKC').trim();
+  const isPassage=(module==='智能篇章'&&(type==='智能篇章跟读'||type==='同步课文跟读'));
+  if(isPassage||(module==='同步课文'&&!/阅读理解|听力|听写/.test(type))){const title=unit.normalize('NFKC').trim();
    const m=title.match(/^(?:Unit|U)\s*0*([1-9]\d*)(?![\da-z])/i)||title.match(/^第\s*0*([1-9]\d*)\s*单元/);
    const number=m?Number(m[1]):0;
    const section=JSON.stringify(['text',book,version]);
