@@ -151,7 +151,17 @@ function convert(rows,doneOnly=false){const selectedBooks=mainBooksFromRows(rows
    if(key&&e.seen.has(key))continue;
    if(key)e.seen.add(key);
    e.byUnit.set(number,(e.byUnit.get(number)||0)+1);p.text++;continue}
-  if((module==='同步练习'||module==='专项训练'&&/同步练习|同步训练/.test(type))&&!/阅读理解|听力|听写/.test(type)){p.practice++;addExtra('practice');continue}
+  if((module==='同步练习'||module==='智能练习'||module==='专项训练'&&/同步练习|同步训练/.test(type))&&!/阅读理解|听力|听写/.test(type)){
+   // Same exercise under either module name counts once. Preserve different units and levels.
+   const unitId=String(r['单元ID']||'').trim();
+   const key=JSON.stringify(['practice',book,version,unitId,unit,type]);
+   if((unitId||unit)&&type){
+    if(!p._practiceKeys)p._practiceKeys=new Set();
+    if(p._practiceKeys.has(key))continue;
+    p._practiceKeys.add(key);
+   }
+   p.practice++;addExtra('practice');continue
+  }
   if(module==='音标'||/音标/.test(type)){p.phonetic++;addExtra('phonetic');continue}
   const u=(module==='时文阅读'||module==='专项训练')&&unit?unit:((unit.match(/Unit\s*\d+(?:\s*[（(][^）)]+[）)])?/i)||[])[0]||unit||rawModule);
   const key=JSON.stringify([module,book,version,u]);let group=p._groups.get(key);
@@ -163,7 +173,7 @@ function convert(rows,doneOnly=false){const selectedBooks=mainBooksFromRows(rows
   group._items.add(title);
  }
  return [...people.values()].map(p=>{p.units=[...p._groups.values()].map(g=>({unit:g.unit,book:g.book,version:g.version,module:g.module,items:[...g._items]}));p.reading=p._reading.size;p.extras=[...p._extras.values()].flatMap(x=>x.kind!=='text'?[x]:
-  [...x.byUnit].sort(([a],[b])=>(a||Infinity)-(b||Infinity)).map(([n,count])=>({kind:x.kind,book:x.book,version:x.version,readUnit:n?'U'+n:'',count})));delete p._reading;delete p._groups;delete p._extras;delete p._phonics;return p}).sort((a,b)=>a.grade-b.grade||a.name.localeCompare(b.name,'zh-CN'));
+  [...x.byUnit].sort(([a],[b])=>(a||Infinity)-(b||Infinity)).map(([n,count])=>({kind:x.kind,book:x.book,version:x.version,readUnit:n?'U'+n:'',count})));delete p._practiceKeys;delete p._reading;delete p._groups;delete p._extras;delete p._phonics;return p}).sort((a,b)=>a.grade-b.grade||a.name.localeCompare(b.name,'zh-CN'));
 }
 function extraLines(p){return taskSummaryView(p).lines.concat(baseExtraLines(p))}
 function baseExtraLines(p){
